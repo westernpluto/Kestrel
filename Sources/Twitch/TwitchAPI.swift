@@ -667,13 +667,42 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
   /// Whether the signed-in account is subscribed to the channel (nil: not signed in, or Twitch
   /// didn't say). Asked apart from the playback session, which doesn't always show it.
   func subscribed(to login: String) async -> Bool? {
-    guard TwitchAuth.shared.session != nil,
+    guard let session = TwitchAuth.shared.session else { return nil }
+    let key = session.userID + ":" + login.lowercased()
+    guard
       let data = try? await query(
         "query null($login: String!) { user(login: $login) { self { subscriptionBenefit { id } } } }",
         variables: ["login": login], authenticated: true),
       !data["user"].isNull, !data["user"]["self"].isNull
+    else {
+      // No answer (offline, a slow moment, the connection changing): what Twitch said in the last
+      // day. A subscribed channel went through an ad-free server after a dropped connection, and
+      // stayed there, because this one question timed out while the others were answered.
+      return Self.knownSubscription(key)
+    }
+    let subscribed = !data["user"]["self"]["subscriptionBenefit"].isNull
+    Self.noteSubscription(key, subscribed)
+    return subscribed
+  }
+
+  private static let subscriptionsKey = "kestrel.knownSubscriptions"
+  private static let subscriptionLock = NSLock()
+  private static func knownSubscription(_ key: String) -> Bool? {
+    subscriptionLock.lock()
+    defer { subscriptionLock.unlock() }
+    guard let entry = (UserDefaults.standard.dictionary(forKey: subscriptionsKey) as? [String: [Double]])?[key], entry.count == 2,
+      Date().timeIntervalSince1970 - entry[1] < 86_400
     else { return nil }
-    return !data["user"]["self"]["subscriptionBenefit"].isNull
+    return entry[0] == 1
+  }
+  private static func noteSubscription(_ key: String, _ subscribed: Bool) {
+    subscriptionLock.lock()
+    defer { subscriptionLock.unlock() }
+    var all = UserDefaults.standard.dictionary(forKey: subscriptionsKey) as? [String: [Double]] ?? [:]
+    let now = Date().timeIntervalSince1970
+    all = all.filter { now - ($0.value.last ?? 0) < 86_400 }
+    all[key] = [subscribed ? 1 : 0, now]
+    UserDefaults.standard.set(all, forKey: subscriptionsKey)
   }
 
   /// Whether the signed-in account has Turbo (nil if unknown).
