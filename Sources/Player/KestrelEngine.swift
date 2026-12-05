@@ -1312,7 +1312,10 @@ final class KestrelEngine: NSObject {
         }
       }
       if clockRunning {
-        enqueueAudio(audio, time: time)
+        // (The first sound after a segment cut short here: its gap is that cut, not the broadcast.)
+        let afterOwnCut = (load.followsCut || load.followsSkip) && !load.soundJoined
+        load.soundJoined = true
+        enqueueAudio(audio, time: time, afterOwnCut: afterOwnCut)
       } else {
         heldAudio.append((audio, time))
       }
@@ -1746,7 +1749,11 @@ final class KestrelEngine: NSObject {
     }
   }
 
-  private func enqueueAudio(_ frame: AudioFrame, time: Int64, refill: Bool = false) {
+  /// `afterOwnCut`: the first sound after a segment this player cut short (its end didn't come in
+  /// time): a gap there is that cut, and isn't counted as the broadcast skipping (counted, a slow
+  /// connection's cuts read as an unsteady broadcast, and the quality wasn't stepped down for the
+  /// stalls that followed).
+  private func enqueueAudio(_ frame: AudioFrame, time: Int64, refill: Bool = false, afterOwnCut: Bool = false) {
     if !refill {
       // What the stats show about the sound: arriving after its time, or not following on. Sound
       // past its time is left out (it would only push the sound behind the picture).
@@ -1767,8 +1774,10 @@ final class KestrelEngine: NSObject {
           if !inAudioOverlap {
             inAudioOverlap = true
             audioOverlaps += 1
-            noteAudioJump(ms: Double(off) / 90)
-            streamSkipped()
+            if !afterOwnCut {
+              noteAudioJump(ms: Double(off) / 90)
+              streamSkipped()
+            }
           }
           return
         }
@@ -1776,8 +1785,10 @@ final class KestrelEngine: NSObject {
         if off > 180 {
           audioGaps += 1
           largestAudioGap = max(largestAudioGap, Double(off) / 90)
-          noteAudioJump(ms: Double(off) / 90)
-          streamSkipped()
+          if !afterOwnCut {
+            noteAudioJump(ms: Double(off) / 90)
+            streamSkipped()
+          }
         }
       }
       lastAudioTime = time
@@ -2580,6 +2591,8 @@ final class SegmentLoad {
   var firstKeyPTS: Int64?
   /// The segments before this one were skipped at the start (to begin from the one being made).
   var followsSkip = false
+  /// Its first sound has been handed over (see `enqueueAudio(afterOwnCut:)`).
+  var soundJoined = false
   /// Unpacked, not yet handed to the renderers.
   var frames: [DemuxedFrame] = [] {
     didSet {
