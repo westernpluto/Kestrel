@@ -52,6 +52,20 @@ extension PlaybackToken {
   }
 }
 
+/// The same route line once, not again from the recording and the player asking seconds apart.
+enum RouteNote {
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var said: [String: Date] = [:]
+  static func fresh(_ key: String, within: TimeInterval = 15) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    let now = Date()
+    if let last = said[key], now.timeIntervalSince(last) < within { return false }
+    said[key] = now
+    return true
+  }
+}
+
 enum MasterPlaylistFetch {
   struct Result {
     var text: String
@@ -73,7 +87,9 @@ enum MasterPlaylistFetch {
       async let subscription = tokens.subscribed(to: login)
       token = try? await tokens.streamToken(login: login, playerType: playerType, platform: "web")
       if let token, let reason = token.adFreeReason {
-        log.add("Twitch shows you no ads on this channel (\(reason)): playing straight from Twitch")
+        if RouteNote.fresh("free:" + login.lowercased()) {
+          log.add("Twitch shows you no ads on this channel (\(reason)): playing straight from Twitch")
+        }
         let (text, url) = try await usher(login: login, token: token, codecs: codecs, lowLatency: lowLatency, http: http)
         NearbyPlaylists.learn(fromMaster: text, base: url)
         return Result(text: text, url: url, route: .twitchAdFree(reason))
@@ -81,7 +97,9 @@ enum MasterPlaylistFetch {
       // Subscribed: a sub is ad-free, so it plays straight from Twitch and nothing of Kestrel's
       // ad handling runs, whatever Twitch's playback session says about ads.
       if let token, token.info?.signedIn == true, await subscription == true {
-        log.add("Subscribed to \(login): playing straight from Twitch, no ad handling")
+        if RouteNote.fresh("sub:" + login.lowercased()) {
+          log.add("Subscribed to \(login): playing straight from Twitch, no ad handling")
+        }
         let (text, url) = try await usher(login: login, token: token, codecs: codecs, lowLatency: lowLatency, http: http)
         NearbyPlaylists.learn(fromMaster: text, base: url)
         return Result(text: text, url: url, route: .twitchAdFree("subscribed"))
