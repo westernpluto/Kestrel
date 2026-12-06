@@ -80,6 +80,30 @@ final class RecordingStore: ObservableObject {
       }
     }
     recordings = list.sorted { $0.startedAt > $1.startedAt }
+    pruneOld()
+  }
+
+  /// Live recordings kept this many days after they end (0: until deleted by hand). Downloaded
+  /// videos aren't touched: those were asked for one by one.
+  @Published var keepDays: Int = UserDefaults.standard.integer(forKey: "recordingKeepDays") {
+    didSet {
+      UserDefaults.standard.set(keepDays, forKey: "recordingKeepDays")
+      pruneOld()
+    }
+  }
+  static let keepChoices = [0, 30, 14, 7, 3]
+
+  /// Deletes finished live recordings older than `keepDays` (a channel recorded every day at
+  /// 1080p60 fills a phone in a couple of weeks).
+  private func pruneOld() {
+    guard keepDays > 0 else { return }
+    let cutoff = Date().addingTimeInterval(-Double(keepDays) * 86_400)
+    let old = recordings.filter { $0.videoID == nil && active[$0.id] == nil && ($0.endedAt ?? $0.startedAt) < cutoff }
+    guard !old.isEmpty else { return }
+    let bytes = old.reduce(Int64(0)) { $0 + $1.bytes }
+    old.forEach(delete)
+    ActivityLog.shared.add(
+      "Recordings: deleted \(old.count) older than \(keepDays) days (\(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)) freed)")
   }
 
   /// The recording being made of this channel, if any.
@@ -487,6 +511,11 @@ struct RecordingsView: View {
       }
 
       Section {
+        Picker("Keep live recordings", selection: $store.keepDays) {
+          ForEach(RecordingStore.keepChoices, id: \.self) { days in
+            Text(days == 0 ? "Until deleted" : "\(days) days").tag(days)
+          }
+        }
         if store.recordings.isEmpty {
           Text("Nothing saved yet. Record a live stream or download a video from the player's gear menu, or schedule a channel above.")
             .font(.subheadline).foregroundColor(.secondary)
@@ -522,6 +551,7 @@ struct RecordingsView: View {
         if !store.recordings.isEmpty {
           Text(
             "\(Self.size(store.totalBytes)) on this iPhone. Tap one to watch from the start (or where you left off), even while it's still recording. Swipe left to stop or delete."
+              + (store.keepDays > 0 ? " Live recordings are deleted \(store.keepDays) days after they end; downloaded videos stay." : "")
           )
         }
       }
