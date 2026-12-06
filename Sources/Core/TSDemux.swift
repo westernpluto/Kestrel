@@ -217,7 +217,10 @@ struct TSDemuxer {
     var out: [DemuxedFrame] = []
     for (pid, data) in pending.sorted(by: { $0.key < $1.key }) where !data.isEmpty {
       guard let kind = streams[pid] else { continue }
-      if dropPartialVideo, kind == .h264 || kind == .hevc, videoEndsPadded[pid] != true { continue }
+      if dropPartialVideo, kind == .h264 || kind == .hevc, videoEndsPadded[pid] != true {
+        finishHeldFrame(from: data, pid: pid, into: &out)
+        continue
+      }
       if kind == .id3 {
         readMetadata(data)
       } else {
@@ -368,6 +371,24 @@ struct TSDemuxer {
       i += 1
     }
     return nil
+  }
+
+  /// Cut short with a PES packet part-way in: the frame it begins is left out, and the frame held
+  /// before it goes out only if this packet shows where that one ended (its first start code). A
+  /// frame can carry on into the next PES packet (Twitch's streams do, now and then: the bytes
+  /// before its first start code), so without that start code the held frame may be missing its
+  /// end too, and is left out as well.
+  private mutating func finishHeldFrame(from raw: Data, pid: Int, into out: inout [DemuxedFrame]) {
+    guard let previous = heldFrames.removeValue(forKey: pid) else { return }
+    let d = Data(raw)
+    guard d.count >= 9, d[0] == 0, d[1] == 0, d[2] == 1 else { return }
+    let bodyStart = 9 + Int(d[8])
+    guard bodyStart < d.count else { return }
+    let body = d[bodyStart...]
+    guard let start = Self.firstStartCode(body) else { return }
+    var whole = previous
+    whole.data.append(contentsOf: body[body.startIndex..<start])
+    out.append(.video(whole))
   }
 
   /// A 33-bit PES timestamp.

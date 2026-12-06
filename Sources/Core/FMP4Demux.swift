@@ -186,6 +186,9 @@ struct FMP4Demuxer {
     self.initSegment = initSegment
   }
 
+  /// A segment's boxes are a few megabytes (two seconds at 1440p); far more is damage.
+  static let largestBox = 64 << 20
+
   mutating func feed(_ bytes: Data) -> [DemuxedFrame] {
     buffer.append(bytes)
     var out: [DemuxedFrame] = []
@@ -196,10 +199,13 @@ struct FMP4Demuxer {
       var header = 8
       if size == 1 {
         guard d.count >= 16 else { break }
-        size = Int(MP4.u64(d, d.startIndex + 8))
+        // (Clamped: a damaged 64-bit size over Int's range crashed the conversion.)
+        size = Int(clamping: MP4.u64(d, d.startIndex + 8))
         header = 16
       }
-      guard size >= header else {
+      // Not a box, or one far bigger than any segment's (waiting for it would buffer the whole
+      // download): what's buffered is given up on.
+      guard size >= header, size <= Self.largestBox else {
         // Not a box: give up on what's buffered.
         buffer = Data()
         break

@@ -76,6 +76,26 @@ jobs:
           name: Kestrel-tv-ipa
           path: build-tv/Kestrel-tv.ipa
 
+  # The core tests (playlists, demuxers, the low-latency session, chat parsing, ad handling) and
+  # the stress tests (every way the captured Twitch segments can arrive, long simulated runs,
+  # damaged input for thousands of rounds). A build that fails them isn't published.
+  core-tests:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pick Xcode 27.1
+        run: |
+          XCODE=/Applications/Xcode_27.1.app
+          [ -d "$XCODE" ] || XCODE="$(ls -d /Applications/Xcode_27.*.app 2>/dev/null | grep -viE 'beta|release_candidate|_rc' | sort -V | tail -1)"
+          [ -n "$XCODE" ] || XCODE=/Applications/Xcode.app
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+      - name: Core and stress tests
+        # (bash: pipefail, so a failing run fails the step through the filter.)
+        shell: bash
+        env:
+          KESTREL_STRESS: "5000"
+        run: ./Tests/run.sh 2>&1 | grep -v -e 'warning:' -e '^ *|' -e '^ *[0-9]* |' -e '^$'
+
   # Android: an APK for any phone running Android 8 or later (install it, or share the file).
   build-android:
     runs-on: ubuntu-latest
@@ -138,7 +158,7 @@ jobs:
   # builds attached to a GitHub release with notes on what changed since the last one, so they're
   # on the repository's Releases page instead of buried in a run's artifacts (which expire).
   release:
-    needs: [build-ios, build-android]
+    needs: [build-ios, build-android, core-tests]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.release == true
     runs-on: ubuntu-latest
     permissions:
@@ -204,7 +224,7 @@ jobs:
   # once and the app updates from it:
   #   https://github.com/<owner>/<repo>/releases/download/testing-latest/source.json
   testing-latest:
-    needs: [build-ios, build-android]
+    needs: [build-ios, build-android, core-tests]
     if: github.event_name == 'push' && github.ref == 'refs/heads/testing'
     runs-on: ubuntu-latest
     concurrency:
