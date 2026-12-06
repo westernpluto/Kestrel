@@ -744,7 +744,11 @@ struct FrameGrid {
     }
     runFrames += 1
     // The average over the whole run: millisecond rounding is worth under a millisecond in all.
-    guard let start = runStart, runFrames >= 20 else { return }
+    // From the sixth frame (a tenth of a second): waiting for twenty, every start and every
+    // switch between an ad and the stream (each at its own rate) showed a third of a second of
+    // frames 16 and 17 ms apart, a judder (found by the live soak). Close rates (60 and 59.94)
+    // are told apart as the run grows, the tolerance narrowing with it.
+    guard let start = runStart, runFrames >= 6 else { return }
     let average = Double(dts - start) / Double(runFrames)
     // How close counts as a match: two milliseconds of rounding over the run, so 60 and 59.94
     // (a tenth of a percent apart) are told apart once the run is a few seconds long.

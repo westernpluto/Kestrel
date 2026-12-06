@@ -88,6 +88,19 @@ func soak(login: String, seconds: Double, seed: UInt64) async {
   var adDisagree = 0
   var lostSegments = 0
   var oddFrameCounts = 0
+  // Frame pacing, as the player times frames: one timeline across segments, times on the frame
+  // rate's grid. What it hands the screen should step evenly, frame after frame.
+  var timeline = StreamTimeline()
+  var grid = FrameGrid()
+  var lastShown: Int64?
+  var paced = 0
+  var uneven = 0
+  var skippedFrames = 0
+  var unevenExamples: [String] = []
+  /// Where the frame rate can change (the start, a marked jump, an ad starting or ending): the
+  /// grid takes its first few frames to find the new rate.
+  var rateChanges = 1
+  var lastWasAd: Bool?
   var lastSequence: Int?
   let started = Date()
   while Date().timeIntervalSince(started) < seconds {
@@ -138,6 +151,41 @@ func soak(login: String, seconds: Double, seed: UInt64) async {
         continue
       }
       if firstVideoKey != true { notKeyStart += 1 }
+      if segment.discontinuity || (lastWasAd.map { $0 != segment.isAd } ?? false) { rateChanges += 1 }
+      lastWasAd = segment.isAd
+      // Pacing: the frames in decode order through the timeline and the grid (as the player
+      // does), then in the order they show.
+      var shownTimes: [Int64] = []
+      var began = false
+      for frame in all {
+        guard case .video(let v) = frame else { continue }
+        if !began {
+          timeline.beginSegment(firstPTS: v.pts, isVideo: true, discontinuity: segment.discontinuity)
+          began = true
+        }
+        let mapped = timeline.map(v.pts, isVideo: true)
+        grid.learn(decodeTime: v.dts + (mapped - v.pts))
+        shownTimes.append(grid.snap(mapped))
+      }
+      shownTimes.sort()
+      // (Ads are hidden on screen: only the broadcast's own frames are judged.)
+      if !segment.isAd, let nominal = grid.nominal {
+        let step = Int64(nominal.rounded())
+        var previousTime = lastShown
+        for time in shownTimes {
+          defer { previousTime = time }
+          guard let before = previousTime else { continue }
+          let gap = time - before
+          paced += 1
+          let frames = (Double(gap) / nominal).rounded()
+          if frames >= 2, abs(Double(gap) - frames * nominal) <= 2 { skippedFrames += Int(frames) - 1; continue }
+          if abs(gap - step) > 2 {
+            uneven += 1
+            if unevenExamples.count < 5 { unevenExamples.append("segment \(sequence): \(gap) ticks (frame \(step))") }
+          }
+        }
+      }
+      lastShown = shownTimes.last ?? lastShown
       // (Ads come at their own frame rate: only the broadcast's own segments are counted.)
       let expected = Int((segment.duration * fps).rounded())
       if !segment.isAd, abs(check.videoFrames - expected) > max(2, expected / 10) { oddFrameCounts += 1 }
@@ -190,8 +238,85 @@ func soak(login: String, seconds: Double, seed: UInt64) async {
   if halfKept > 0 { report.fail("\(login): a half frame kept at a cut, \(halfKept) times") }
   if splitDiffers > 0 { report.fail("\(login): frames depended on how the bytes arrived, \(splitDiffers) segments") }
   if notKeyStart > 0 { report.note("\(login): \(notKeyStart) segments didn't start on a keyframe") }
+  if paced > 0 {
+    report.note("\(login): pacing: \(paced) frame steps, \(uneven) uneven (\(rateChanges) places the rate could change), \(skippedFrames) frames missing from the stream")
+  }
+  if uneven > rateChanges * 8 { report.fail("\(login): uneven frame steps handed to the screen: \(uneven) (\(unevenExamples.joined(separator: "; ")))") }
   if adDisagree > 0 { report.fail("\(login): the playlist's ad mark and the segment's own disagreed, \(adDisagree) segments") }
   if segments == 0 { report.fail("\(login): no segments in \(Int(seconds)) s") }
+}
+
+/// Ad blocking as the app runs it: Kestrel's own low-latency session (Automatic: straight from
+/// Twitch, an ad-free server's copy during a stitched ad), the playlists it serves the player
+/// followed, and every segment it hands over looked at: an ad that the player wouldn't know to
+/// hide (neither the session's ad times nor the segment's own metadata say so) is a leak.
+final class StateLog: @unchecked Sendable {
+  private let lock = NSLock()
+  private(set) var states: [String] = []
+  private(set) var ads = AdTimeline()
+  func update(_ u: LowLatencyUpdate) {
+    lock.lock()
+    let name = "\(u.state)"
+    if states.last != name { states.append(name) }
+    ads = u.ads
+    lock.unlock()
+  }
+  func covers(_ date: Date) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return ads.covers(date)
+  }
+}
+
+func adSoak(login: String, seconds: Double) async {
+  var config = LowLatencyConfig()
+  config.codecs = "h264"
+  config.adFreeProxies = AdFreeProxy.automaticHosts
+  config.adFreeServersForAdsOnly = true
+  config.lowLatencyThroughAds = true
+  let states = StateLog()
+  let log = ActivityLog()
+  let session = LowLatencySession(login: login, config: config, http: http, tokens: TwitchAPI.shared, log: log) { states.update($0) }
+  guard let variants = try? await session.start(), !variants.isEmpty else { return report.note("\(login) (ad blocking): didn't start (offline?)") }
+  var seen = Set<String>()
+  var served = 0
+  var adsHidden = 0
+  var leaks = 0
+  var leakExamples: [String] = []
+  var started = false
+  let begin = Date()
+  while Date().timeIntervalSince(begin) < seconds {
+    let (status, body) = await session.mediaPlaylist(0)
+    guard status == 200 else {
+      try? await Task.sleep(nanoseconds: 1_000_000_000)
+      continue
+    }
+    let playlist = HLSMediaPlaylist.parse(body, base: nil)
+    let regular = playlist.regularSegments
+    for (offset, segment) in regular.enumerated() where !seen.contains(segment.uri) {
+      seen.insert(segment.uri)
+      if !started, offset < regular.count - 1 { continue }
+      started = true
+      guard let url = URL(string: segment.uri), let data = await get(url) else { continue }
+      served += 1
+      var demuxer = TSDemuxer()
+      _ = demuxer.feed(data.prefix(16384))
+      let saysAd = demuxer.twitchInfo?.isAd ?? false
+      let markedAd = segment.isAd
+      let timed = segment.pdt.map { states.covers($0) } ?? false
+      if saysAd || markedAd || timed { adsHidden += 1 }
+      // An ad by the playlist's own mark, that neither its metadata nor the session's ad times
+      // would let the player hide.
+      if markedAd, !saysAd, !timed {
+        leaks += 1
+        if leakExamples.count < 3 { leakExamples.append(segment.uri.suffix(40).description) }
+      }
+    }
+    try? await Task.sleep(nanoseconds: 1_000_000_000)
+  }
+  report.note("\(login) (ad blocking): \(served) segments handed to the player, \(adsHidden) of them ad video hidden; states \(states.states.joined(separator: " → "))")
+  for line in log.messages where line.contains("Ad-free") || line.contains("ad break") || line.contains("Ad break") { report.note("  \(login) log: \(line)") }
+  if leaks > 0 { report.fail("\(login) (ad blocking): \(leaks) ad segments the player wouldn't hide (\(leakExamples.joined(separator: ", ")))") }
 }
 
 let arguments = CommandLine.arguments
@@ -208,6 +333,7 @@ Task {
   await withTaskGroup(of: Void.self) { group in
     for (index, login) in logins.enumerated() {
       group.addTask { await soak(login: login, seconds: seconds, seed: UInt64(index + 1)) }
+      group.addTask { await adSoak(login: login, seconds: seconds) }
     }
   }
   print("\(report.failures.count) failures")

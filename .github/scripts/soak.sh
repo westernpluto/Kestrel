@@ -7,15 +7,15 @@ SECONDS_TOTAL="${SOAK_SECONDS:-600}"
 LOGIN="${SOAK_LOGIN:-}"
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build-sim/Kestrel.app/Info.plist)"
 mkdir -p soak
-TYPE="$(xcrun simctl list devicetypes -j | python3 -c '
-import json,sys
-phones=[t for t in json.load(sys.stdin)["devicetypes"] if t["name"].startswith("iPhone") and "duo" not in t["name"].lower()]
-print(phones[-1]["identifier"])')"
-RUNTIME="$(xcrun simctl list runtimes -j | python3 -c '
+# The newest iOS, and the newest regular iPhone it supports.
+read -r RUNTIME TYPE < <(xcrun simctl list runtimes -j | python3 -c '
 import json,sys
 rs=[r for r in json.load(sys.stdin)["runtimes"] if r["platform"]=="iOS" and r.get("isAvailable")]
 rs.sort(key=lambda r:[int(x) for x in r["version"].split(".")])
-print(rs[-1]["identifier"])')"
+r=rs[-1]
+phones=[t for t in r.get("supportedDeviceTypes",[]) if t["name"].startswith("iPhone") and "duo" not in t["name"].lower()]
+pro=[t for t in phones if "Pro" in t["name"] and "Max" not in t["name"]] or phones
+print(r["identifier"], pro[-1]["identifier"])')
 echo "==> $TYPE on $RUNTIME, $SECONDS_TOTAL s"
 UDID="$(xcrun simctl create soak "$TYPE" "$RUNTIME")"
 xcrun simctl boot "$UDID"
@@ -23,8 +23,10 @@ xcrun simctl bootstatus "$UDID" -b
 xcrun simctl install "$UDID" build-sim/Kestrel.app
 ARGS=(-KestrelShow soak)
 [ -n "$LOGIN" ] && ARGS+=(-KestrelSoakLogin "$LOGIN")
-PID="$(xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE_ID" "${ARGS[@]}" | awk '{print $NF}')"
-echo "==> Launched, pid $PID"
+if ! xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE_ID" "${ARGS[@]}"; then
+  echo "SOAK FAILED: the app didn't launch"
+  exit 1
+fi
 HALF=$((SECONDS_TOTAL / 2))
 sleep "$HALF"
 echo "==> To the background for 15 s (Settings opened), then back"
