@@ -71,7 +71,16 @@ actor VODDownloader {
     var index = 0
     var pendingGap = false
     var lastWrite = Date.distantPast
+    var spaceCheckedAt = Date.distantPast
     while index < segments.count, !finished, !Task.isCancelled {
+      // Stopped with room still on the phone, as a recording is (see StreamRecorder.keepFree).
+      if Date().timeIntervalSince(spaceCheckedAt) > 30 {
+        spaceCheckedAt = Date()
+        if let free = StreamRecorder.freeBytes(at: directory), free < StreamRecorder.keepFree {
+          finish("the phone is nearly full (under \(StreamRecorder.keepFree / 1_000_000_000) GB free), stopped to leave room")
+          return
+        }
+      }
       let batch = Array(segments[index..<min(index + Self.parallel, segments.count)])
       index += batch.count
       let results = await withTaskGroup(of: (Int, Data?).self) { group -> [Int: Data] in

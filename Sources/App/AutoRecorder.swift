@@ -48,7 +48,14 @@ final class AutoRecorder: ObservableObject {
       updateKeepAlive()
     }
   }
+  /// Scheduled recordings start on mobile data too (off: only on Wi-Fi or a wired connection;
+  /// one already going carries on). At 1080p60 a recording takes about 3 GB an hour.
+  @Published var onMobileData: Bool {
+    didSet { defaults.set(onMobileData, forKey: "autoRecord.cellular") }
+  }
   @Published private(set) var lastCheck: Date?
+  /// When waiting for Wi-Fi was last said in the log (once per broadcast is plenty).
+  private var waitingSaid: Set<String> = []
 
   private let defaults = UserDefaults.standard
   private var timer: Timer?
@@ -61,6 +68,7 @@ final class AutoRecorder: ObservableObject {
       rules = []
     }
     runInBackground = defaults.object(forKey: "autoRecord.background") as? Bool ?? true
+    onMobileData = defaults.object(forKey: "autoRecord.cellular") as? Bool ?? true
   }
 
   // MARK: Rules
@@ -174,6 +182,13 @@ final class AutoRecorder: ObservableObject {
     let store = RecordingStore.shared
     // Already recording, or stopped by hand for this broadcast (not started again).
     guard !store.isRecording(rule.login), !store.wasStoppedByUser(streamID: stream.id) else { return }
+    // On mobile data with that turned off: started once on Wi-Fi (checked again every minute).
+    if !onMobileData, NetworkWatch.shared.kind == .cellular {
+      if waitingSaid.insert(stream.id).inserted {
+        ActivityLog.shared.add("\(channel.name) is live: recording waits for Wi-Fi (Record on mobile data is off)")
+      }
+      return
+    }
     guard let id = store.start(channel: channel, stream: stream, maxHeight: rule.maxHeight, streamID: stream.id, automatic: true)
     else { return }
     updateKeepAlive()

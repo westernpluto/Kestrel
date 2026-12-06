@@ -502,11 +502,12 @@ struct RecordingsView: View {
           }
         }
         Toggle("Run in the background", isOn: $auto.runInBackground)
+        Toggle("Record on mobile data", isOn: $auto.onMobileData)
       } header: {
         Text("Record when live")
       } footer: {
         Text(
-          "Kestrel checks these channels about every minute and starts recording as soon as one goes live, then lets you know (and again when it's done). To do that with the phone locked and Kestrel closed, Run in the background keeps it running by playing silence, mixed in with your other audio; Apple allows that only for apps you install yourself, not App Store apps. It uses some battery while channels are scheduled, and data while recording. If Kestrel is swiped away or the phone restarts, it can't record until it's opened again (iOS may still check now and then and pick it up)."
+          "Kestrel checks these channels about every minute and starts recording as soon as one goes live, then lets you know (and again when it's done). To do that with the phone locked and Kestrel closed, Run in the background keeps it running by playing silence, mixed in with your other audio; Apple allows that only for apps you install yourself, not App Store apps. It uses some battery while channels are scheduled, and data while recording. If Kestrel is swiped away or the phone restarts, it can't record until it's opened again (iOS may still check now and then and pick it up). With Record on mobile data off, a channel that goes live while you're on mobile data is recorded once you're on Wi-Fi."
         )
       }
 
