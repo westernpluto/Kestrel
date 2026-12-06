@@ -1005,7 +1005,8 @@ final class KestrelEngine: NSObject {
     if front.retries >= 2 {
       front.task?.cancel()
       front.task = nil
-      front.frames += front.demuxer?.flush() ?? []
+      // (Its end never came: the frame part-way in is left out, as at any cut.)
+      front.frames += front.demuxer?.flush(dropPartialVideo: true) ?? []
       front.failed = true
       front.finished = true
       ActivityLog.shared.add("Kestrel player: segment \(front.planned.sequence) still stuck; going on without the rest of it")
