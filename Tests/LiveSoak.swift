@@ -145,6 +145,12 @@ func soak(login: String, seconds: Double, seed: UInt64) async {
           check.lastAudioEnd = max(check.lastAudioEnd ?? end, end)
         }
       }
+      if check.videoFrames == 0, check.audioFrames > 0 {
+        // (The broadcast sending sound alone for a moment: the streamer's side, said, not failed.)
+        report.note("\(login): segment \(sequence): sound only (\(check.audioFrames) frames)")
+        previous = nil
+        continue
+      }
       if check.videoFrames == 0 || check.audioFrames == 0 {
         report.fail("\(login): segment \(sequence): \(check.videoFrames) picture and \(check.audioFrames) sound frames")
         previous = nil

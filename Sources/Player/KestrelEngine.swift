@@ -1179,6 +1179,16 @@ final class KestrelEngine: NSObject {
   private func readyToHandOver(_ first: SegmentLoad, to next: SegmentLoad) -> Bool {
     guard first.planned.live, let demuxer = first.demuxer, first.received > 0, let quiet = first.lastArrival, !next.frames.isEmpty else { return false }
     let idle = Date().timeIntervalSince(quiet)
+    // The next one at another quality: its frames coming in says nothing about this one's end.
+    // Twitch's own quality (the source) is made before the others (transcoded from it, half a
+    // second or so behind), so after a switch up the next segment's frames came in while this
+    // one still had half a second to come, and it was cut short: a skip in the picture and sound
+    // at every step up (and a frame or two that didn't decode, in the simulator soak). Its end is
+    // waited for unless it goes quiet for a long while or the picture is about to run out.
+    if next.rendition != first.rendition {
+      let inHand = clockRunning ? (bufferAhead ?? 0) : 0
+      return idle > 2 || (idle > 0.25 && inHand < Self.handOverReserve)
+    }
     // (A jump in the timeline between them, e.g. to an ad-free copy: they can't join up.)
     guard !next.planned.discontinuity, let reach = demuxer.transportReach, let start = next.demuxer?.transportStart,
       let joined = SegmentDemuxer.joins(end: reach, next: start, frame: frameLength)
