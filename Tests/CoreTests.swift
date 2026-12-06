@@ -754,6 +754,20 @@ func testAV1Init() {
   }
 }
 
+/// Decode times only go forward, never past the frame's own presentation time.
+func testDecodeClock() {
+  var clock = DecodeClock()
+  check(clock.next(1000, presentation: 3000) == 1000, "first as is")
+  check(clock.next(2500, presentation: 4500) == 2500, "forward as is")
+  // A new quality's first frame a frame back (its decode time further before its presentation).
+  check(clock.next(1000, presentation: 6000) == 2501, "back: a tick after the last")
+  check(clock.next(2501, presentation: 7500) == 2502, "the same: a tick after")
+  check(clock.next(9000, presentation: 9000) == 9000, "forward again as is")
+  check(clock.next(8000, presentation: 9000) == 9000, "never past its presentation time")
+  clock.reset()
+  check(clock.next(10, presentation: 20) == 10, "after a reset, as is")
+}
+
 func testFrameGrid() {
   // 60 fps stamped in whole milliseconds (16, 17, 17 ms): put on the exact 1/60 s grid.
   var grid = FrameGrid()
@@ -3157,6 +3171,7 @@ testQualityChangeNotLearned()
 testStreamArrival()
 testMediaParsing()
 testFrameGrid()
+testDecodeClock()
 testAV1Init()
 testCatchUpHoldsOneSpeed()
 testCatchUpHoversWithoutFlipping()

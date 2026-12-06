@@ -787,6 +787,24 @@ struct FrameGrid {
   }
 }
 
+/// Decode times handed to the decoder only go forward. Twitch's qualities are encoded apart, and
+/// how far a frame's decode time sits before its presentation time differs between them: at a
+/// switch of quality (or a jump in the stream), the new segment's first frame could come with a
+/// decode time at or before the last one's, and the decoder turned it down as bad data (-8969 at
+/// the first keyframe of nearly every quality switch in the simulator soak). Each is kept at
+/// least a tick after the last, and never after its own presentation time.
+struct DecodeClock {
+  private(set) var last: Int64?
+  init() {}
+  mutating func next(_ decodeTime: Int64, presentation: Int64) -> Int64 {
+    var time = decodeTime
+    if let last, time <= last { time = min(last + 1, presentation) }
+    last = max(last ?? time, time)
+    return time
+  }
+  mutating func reset() { last = nil }
+}
+
 // MARK: - Which segments to fetch
 
 /// Decides, from each new playlist, which segments to fetch next and in what order: every

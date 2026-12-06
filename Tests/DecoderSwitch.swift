@@ -100,6 +100,40 @@ func run(_ frames: [(VideoFrame, Int64)], handover: Handover) -> Counter {
   return counter
 }
 
+/// The frames timed as the player times them: one timeline across segments, the decode and
+/// presentation times put on the frame rate's grid (see KestrelEngine.enqueue). Returns the frames
+/// with their times as handed to the decoder, and how many decode times didn't go forward.
+func timedAsPlayer(_ segments: [[VideoFrame]], fixed: Bool) -> (frames: [(VideoFrame, Int64)], backwards: Int, examples: [String]) {
+  var timeline = StreamTimeline()
+  var clock = DecodeClock()
+  var grid = FrameGrid()
+  var out: [(VideoFrame, Int64)] = []
+  var lastDecode: Int64?
+  var backwards = 0
+  var examples: [String] = []
+  for (index, segment) in segments.enumerated() {
+    for (n, frame) in segment.enumerated() {
+      if n == 0 { timeline.beginSegment(firstPTS: frame.pts, isVideo: true, discontinuity: false) }
+      let mapped = timeline.map(frame.pts, isVideo: true)
+      let rawDecode = frame.dts + (mapped - frame.pts)
+      grid.learn(decodeTime: rawDecode)
+      let time = grid.snap(mapped)
+      let unclamped = min(grid.snap(rawDecode), time)
+      let decodeTime = fixed ? clock.next(unclamped, presentation: time) : unclamped
+      if let lastDecode, decodeTime <= lastDecode {
+        backwards += 1
+        if examples.count < 4 { examples.append("segment \(index) frame \(n): decode time \(decodeTime - lastDecode) after the last") }
+      }
+      lastDecode = decodeTime
+      var timed = frame
+      timed.pts = time
+      timed.dts = decodeTime
+      out.append((timed, 0))
+    }
+  }
+  return (out, backwards, examples)
+}
+
 let http = URLSessionHTTPClient(timeout: 20)
 func get(_ url: URL) async -> Data? {
   guard let (data, response) = try? await http.data(for: URLRequest(url: url)), response.statusCode == 200 else { return nil }
@@ -144,15 +178,23 @@ Task {
     ("up \(videos[2].height)p → \(videos[0].height)p", [(2, s[0]), (2, s[1]), (0, s[2]), (0, s[3])]),
   ]
   for (name, plan) in plans {
-    var all: [(VideoFrame, Int64)] = []
-    for (rendition, sequence) in plan { all += await frames(rendition, sequence).map { ($0, 0) } }
+    var segments: [[VideoFrame]] = []
+    for (rendition, sequence) in plan { segments.append(await frames(rendition, sequence)) }
+    let all = segments.flatMap { $0 }.map { ($0, Int64(0)) }
     print("\(name): \(all.count) frames")
+    // As the player times them: before the decode clock, and with it.
+    for fixed in [false, true] {
+      let timed = timedAsPlayer(segments, fixed: fixed)
+      let timedCount = run(timed.frames, handover: .waitThenInvalidate)
+      print("  as the player times them\(fixed ? " (decode times only forward)" : " (before)"): \(timedCount.ok) decoded, \(timedCount.failed.count) didn't; decode times not going forward: \(timed.backwards)"
+        + (timed.examples.isEmpty ? "" : " (\(timed.examples.joined(separator: "; ")))"))
+      if fixed, timed.backwards > 0 || !timedCount.failed.isEmpty { exitCode = 1 }
+    }
     for handover in Handover.allCases {
       let counter = run(all, handover: handover)
       print("  \(handover.rawValue): \(counter.ok) decoded, \(counter.failed.count) didn't" + (counter.failed.isEmpty ? "" : " (\(counter.failed.prefix(4).map { "\($0.0)" }.joined(separator: ", ")))"))
-      if handover == .waitThenInvalidate, !counter.failed.isEmpty { exitCode = 1 }
     }
   }
 }
 done.wait()
-exit(0)
+exit(exitCode)

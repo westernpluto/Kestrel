@@ -537,6 +537,7 @@ final class KestrelEngine: NSObject {
     settling = false
     lastDecodeTime = nil
     grid.reset()
+    decodeClock.reset()
     videoFormat = nil
     parameterSets = nil
     audioFormat = nil
@@ -1272,7 +1273,8 @@ final class KestrelEngine: NSObject {
       // Both on an even rhythm: millisecond-rounded times made frames judder on 120 Hz screens.
       grid.learn(decodeTime: rawDecode)
       let time = grid.snap(mapped)
-      let decodeTime = min(grid.snap(rawDecode), time)
+      // (Only ever forward: see DecodeClock.)
+      let decodeTime = decodeClock.next(min(grid.snap(rawDecode), time), presentation: time)
       if !load.dated, let date = load.planned.programDate {
         load.dated = true
         anchor = (time, date)
@@ -1330,6 +1332,8 @@ final class KestrelEngine: NSObject {
   /// log if it doesn't decode (which segment, which quality, how far after its keyframe, and
   /// whether the segment followed a cut, was asked for again, or began a new quality).
   private var frameContext = ""
+  /// Decode times as handed over, only ever forward (see DecodeClock).
+  private var decodeClock = DecodeClock()
   private var framesSinceKey = 0
   private var lastContextRendition: Int?
   private var lastContextSequence: Int?
