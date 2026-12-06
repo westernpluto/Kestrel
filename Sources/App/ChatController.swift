@@ -206,7 +206,8 @@ final class ChatController: ObservableObject {
     }
     let channel = self.channel
     let replay = isReplay
-    Task {
+    // (Held while the history and emotes load, a few seconds: said outright.)
+    Task { [self] in
       let http = Self.emoteHTTP
       async let history = replay ? [] : ThirdPartyEmotes.recentMessages(login: channel.login, http: http)
       // Badges as soon as they're in (they waited for the recent messages, a slow service at times).

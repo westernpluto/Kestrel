@@ -424,7 +424,8 @@ actor StreamRecorder {
 
   /// Space free for the app's own files (what iOS would let it use without being asked first).
   static func freeBytes(at url: URL) -> Int64? {
-    #if os(iOS) || os(macOS) || os(tvOS)
+    // (Not on Apple TV, which has no such figure: the plain free space there.)
+    #if os(iOS) || os(macOS)
       if let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
         let free = values.volumeAvailableCapacityForImportantUsage
       {

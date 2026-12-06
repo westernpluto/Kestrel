@@ -23,8 +23,8 @@ final class AudioOutput {
       componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0))
 
   /// UserDefaults key for the compressor setting, and the notice sent when it changes.
-  static let compressorKey = "audioCompressor"
-  static let compressorChanged = Notification.Name("KestrelAudioCompressorChanged")
+  nonisolated static let compressorKey = "audioCompressor"
+  nonisolated static let compressorChanged = Notification.Name("KestrelAudioCompressorChanged")
   private var converter: AVAudioConverter?
   private var inputFormat: AVAudioFormat?
   private var config: ADTS.Config?
@@ -39,7 +39,11 @@ final class AudioOutput {
   private var speed: Float = 1
   private var volume: Float = 1
   private var muted = false
-  private var observers: [NSObjectProtocol] = []
+  /// (Let go with it: block observers stay registered until removed, and every stream opened left
+  /// three behind.)
+  nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
+
+  deinit { observers.forEach(NotificationCenter.default.removeObserver) }
   /// Called when the system stopped the sound (a route change, an interruption) and it was started
   /// again: what was scheduled is gone, and the player hands back what it still has.
   var onReset: (() -> Void)?

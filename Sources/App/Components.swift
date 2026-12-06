@@ -9,7 +9,8 @@ final class Paginator<Item: Identifiable & Sendable>: ObservableObject {
   private var cursor: String?
   private var hasMore = true
   private var seen: Set<AnyHashable> = []
-  private let fetch: (String?) async throws -> Page<Item>
+  // (Set once, in the nonisolated init, and only read on the main actor after.)
+  nonisolated(unsafe) private let fetch: (String?) async throws -> Page<Item>
 
   nonisolated init(fetch: @escaping (String?) async throws -> Page<Item>) {
     self.fetch = fetch
