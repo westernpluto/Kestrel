@@ -27,6 +27,36 @@ enum ScreenTour {
         NotificationCenter.default.post(name: pausePlayer, object: nil)
         break
       }
+    case "soak":
+      // The simulator soak (.github/workflows/soak.yml): the most watched stream (or the one asked
+      // for with -KestrelSoakLogin) played for as long as the job runs, the activity log written
+      // out every ten seconds for the job to read.
+      app.tab = .browse
+      let asked = UserDefaults.standard.string(forKey: "KestrelSoakLogin")
+      var channel: Channel?
+      if let asked, let page = try? await TwitchAPI.shared.channelPage(login: asked), page.stream != nil { channel = page.channel }
+      if channel == nil { channel = try? await TwitchAPI.shared.topStreams(first: 1).items.first?.channel }
+      guard let channel else { return note(screen, "no live stream to play") }
+      note(screen, "playing \(channel.login)")
+      app.playing = .live(channel)
+      let formatter = ISO8601DateFormatter()
+      var writtenUpTo = Date.distantPast
+      while true {
+        try? await Task.sleep(nanoseconds: 10_000_000_000)
+        guard let file = folder?.appendingPathComponent("soak.log") else { continue }
+        // (Added to, not rewritten: the log in memory keeps only its last few hundred lines.)
+        let fresh = ActivityLog.shared.all.filter { $0.date > writtenUpTo }
+        guard let newest = fresh.last?.date else { continue }
+        writtenUpTo = newest
+        let text = fresh.map { "\(formatter.string(from: $0.date))  \($0.message)\n" }.joined()
+        if let handle = try? FileHandle(forWritingTo: file) {
+          handle.seekToEndOfFile()
+          handle.write(Data(text.utf8))
+          try? handle.close()
+        } else {
+          try? text.write(to: file, atomically: true, encoding: .utf8)
+        }
+      }
     case "browse": app.tab = .browse
     case "search": app.tab = .search
     case "settings": app.tab = .settings

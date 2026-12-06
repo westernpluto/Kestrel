@@ -1,0 +1,66 @@
+name: Soak
+
+# Kestrel itself playing live streams for minutes on end, checked automatically:
+#  - simulator: the app plays a live stream on an iPhone simulator (with a trip to the background)
+#    and its activity log is checked (still running, pictures decoding, no long stalls);
+#  - live: Kestrel's stream code follows several live channels at once and checks every segment
+#    (demuxing, arrival in pieces, cuts, continuity, ad marks).
+# Runs every day, on demand, or on a push whose commit message says [soak].
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long to play (seconds)
+        default: "600"
+      login:
+        description: Channel to play (empty for the most watched)
+        default: ""
+  schedule:
+    - cron: "17 3 * * *"
+  push:
+    branches: ["testing"]
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    if: github.event_name != 'push' || contains(github.event.head_commit.message, '[soak]')
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pick Xcode 27
+        run: |
+          XCODE=/Applications/Xcode_27.1.app
+          [ -d "$XCODE" ] || XCODE="$(ls -d /Applications/Xcode_27.*.app 2>/dev/null | grep -viE 'beta|release_candidate|_rc' | sort -V | tail -1)"
+          [ -n "$XCODE" ] || XCODE=/Applications/Xcode.app
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+      - name: Build for the simulator
+        run: ./build-sim.sh 2>&1 | grep -v -e 'warning:' -e '^ *|' -e '^ *[0-9]* |' -e '^$'
+        shell: bash
+      - name: Play and check
+        env:
+          SOAK_SECONDS: ${{ inputs.seconds || '600' }}
+          SOAK_LOGIN: ${{ inputs.login }}
+        run: .github/scripts/soak.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soak-simulator
+          path: soak/
+
+  live:
+    if: github.event_name != 'push' || contains(github.event.head_commit.message, '[soak]')
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pick Xcode 27
+        run: |
+          XCODE=/Applications/Xcode_27.1.app
+          [ -d "$XCODE" ] || XCODE="$(ls -d /Applications/Xcode_27.*.app 2>/dev/null | grep -viE 'beta|release_candidate|_rc' | sort -V | tail -1)"
+          [ -n "$XCODE" ] || XCODE=/Applications/Xcode.app
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+      - name: Follow live channels
+        run: ./Tests/live-soak.sh 6 300 ${{ inputs.login }}
