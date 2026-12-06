@@ -7,17 +7,34 @@ SECONDS_TOTAL="${SOAK_SECONDS:-600}"
 LOGIN="${SOAK_LOGIN:-}"
 BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' build-sim/Kestrel.app/Info.plist)"
 mkdir -p soak
-# The newest iOS, and the newest regular iPhone it supports.
-read -r RUNTIME TYPE < <(xcrun simctl list runtimes -j | python3 -c '
-import json,sys
-rs=[r for r in json.load(sys.stdin)["runtimes"] if r["platform"]=="iOS" and r.get("isAvailable")]
-rs.sort(key=lambda r:[int(x) for x in r["version"].split(".")])
-r=rs[-1]
-phones=[t for t in r.get("supportedDeviceTypes",[]) if t["name"].startswith("iPhone") and "duo" not in t["name"].lower()]
-pro=[t for t in phones if "Pro" in t["name"] and "Max" not in t["name"]] or phones
-print(r["identifier"], pro[-1]["identifier"])')
+# A simulator: the newest iOS that can run a regular iPhone, and the newest such iPhone (tried in
+# turn until one is made).
+xcrun simctl list runtimes -j > soak/runtimes.json
+xcrun simctl list devicetypes -j > soak/devicetypes.json
+CANDIDATES="$(python3 - <<'PY'
+import json
+rs = [r for r in json.load(open("soak/runtimes.json"))["runtimes"] if r.get("platform") == "iOS" and r.get("isAvailable")]
+types = [t for t in json.load(open("soak/devicetypes.json"))["devicetypes"]
+         if t["name"].startswith("iPhone") and "duo" not in t["name"].lower()]
+rs.sort(key=lambda r: [int(x) for x in r["version"].split(".")], reverse=True)
+for r in rs:
+    supported = [t["identifier"] for t in r.get("supportedDeviceTypes", [])]
+    pool = [t["identifier"] for t in types if not supported or t["identifier"] in supported]
+    for t in reversed(pool[-6:]):
+        print(r["identifier"], t)
+PY
+)"
+UDID=""
+while read -r RUNTIME TYPE; do
+  [ -n "$RUNTIME" ] || continue
+  if UDID="$(xcrun simctl create soak "$TYPE" "$RUNTIME" 2>/dev/null)"; then break; fi
+  UDID=""
+done <<< "$CANDIDATES"
+if [ -z "$UDID" ]; then
+  echo "SOAK FAILED: no simulator could be made"
+  exit 1
+fi
 echo "==> $TYPE on $RUNTIME, $SECONDS_TOTAL s"
-UDID="$(xcrun simctl create soak "$TYPE" "$RUNTIME")"
 xcrun simctl boot "$UDID"
 xcrun simctl bootstatus "$UDID" -b
 xcrun simctl install "$UDID" build-sim/Kestrel.app

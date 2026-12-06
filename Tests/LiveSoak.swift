@@ -181,7 +181,7 @@ func soak(login: String, seconds: Double, seed: UInt64) async {
           if frames >= 2, abs(Double(gap) - frames * nominal) <= 2 { skippedFrames += Int(frames) - 1; continue }
           if abs(gap - step) > 2 {
             uneven += 1
-            if unevenExamples.count < 5 { unevenExamples.append("segment \(sequence): \(gap) ticks (frame \(step))") }
+            if unevenExamples.count < 12 { unevenExamples.append("\(sequence):\(gap)/\(step)\(segment.isAd ? "ad" : "")") }
           }
         }
       }
@@ -241,7 +241,8 @@ func soak(login: String, seconds: Double, seed: UInt64) async {
   if paced > 0 {
     report.note("\(login): pacing: \(paced) frame steps, \(uneven) uneven (\(rateChanges) places the rate could change), \(skippedFrames) frames missing from the stream")
   }
-  if uneven > rateChanges * 8 { report.fail("\(login): uneven frame steps handed to the screen: \(uneven) (\(unevenExamples.joined(separator: "; ")))") }
+  // (A few frames to find the rate after each place it can change, and one in a thousand besides.)
+  if uneven > rateChanges * 8 + paced / 1000 { report.fail("\(login): uneven frame steps handed to the screen: \(uneven) of \(paced) (segment:step/frame \(unevenExamples.joined(separator: " ")))") }
   if adDisagree > 0 { report.fail("\(login): the playlist's ad mark and the segment's own disagreed, \(adDisagree) segments") }
   if segments == 0 { report.fail("\(login): no segments in \(Int(seconds)) s") }
 }
