@@ -68,3 +68,24 @@ jobs:
           sudo xcode-select -s "$XCODE/Contents/Developer"
       - name: Follow live channels
         run: ./Tests/live-soak.sh 6 300 ${{ inputs.login }}
+
+  # Quality switches through Apple's decoder on macOS (the same live segments at two qualities,
+  # back to back), each way of handing over between decoders compared.
+  decoder:
+    if: github.event_name != 'push' || contains(github.event.head_commit.message, '[soak]')
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pick Xcode 27
+        run: |
+          XCODE=/Applications/Xcode_27.1.app
+          [ -d "$XCODE" ] || XCODE="$(ls -d /Applications/Xcode_27.*.app 2>/dev/null | grep -viE 'beta|release_candidate|_rc' | sort -V | tail -1)"
+          [ -n "$XCODE" ] || XCODE=/Applications/Xcode.app
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+      - name: Quality switches
+        shell: bash
+        run: |
+          mkdir -p /tmp/ds && cp Tests/DecoderSwitch.swift /tmp/ds/main.swift
+          xcrun swiftc -swift-version 5 -O Sources/Core/*.swift Sources/Twitch/*.swift /tmp/ds/main.swift -o /tmp/ds/decoder-switch 2>&1 | grep " error:" || true
+          for login in "" ${{ inputs.login }}; do /tmp/ds/decoder-switch $login; done
