@@ -341,6 +341,13 @@ actor StreamRecorder {
     // saved in order.
     var index = 0
     while index < wanted.count, !finished {
+      // Stopped while there's still room on the phone, not once it's full (iOS clears other apps'
+      // caches and photos' local copies to make room, and the phone struggles, long before a
+      // write fails): a recording at 1080p60 takes about 3 GB an hour.
+      if spaceRunningOut() {
+        finish("the phone is nearly full (under \(Self.keepFree / 1_000_000_000) GB free), stopped to leave room")
+        return
+      }
       let batch = Array(wanted[index..<min(index + 4, wanted.count)])
       index += batch.count
       let results = await withTaskGroup(of: (Int, Data?).self) { group -> [Int: Data] in
@@ -400,6 +407,33 @@ actor StreamRecorder {
     // (Stopped meanwhile: the playlist stays finished.)
     writePlaylist(ended: finished)
     writeInfo()
+  }
+
+  /// Room always left on the phone, and when it was last looked at (every half minute at most).
+  static let keepFree: Int64 = 2_000_000_000
+  private var spaceCheckedAt = Date.distantPast
+  private var lastFree: Int64?
+
+  private func spaceRunningOut() -> Bool {
+    if Date().timeIntervalSince(spaceCheckedAt) > 30 {
+      spaceCheckedAt = Date()
+      lastFree = Self.freeBytes(at: directory)
+    }
+    return (lastFree ?? .max) < Self.keepFree
+  }
+
+  /// Space free for the app's own files (what iOS would let it use without being asked first).
+  static func freeBytes(at url: URL) -> Int64? {
+    #if os(iOS) || os(macOS) || os(tvOS)
+      if let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+        let free = values.volumeAvailableCapacityForImportantUsage
+      {
+        return free
+      }
+    #endif
+    guard let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey]), let free = values.volumeAvailableCapacity
+    else { return nil }
+    return Int64(free)
   }
 
   private func saveMap(_ remote: String) async -> String? {

@@ -291,6 +291,8 @@ final class GifKeyboardModel: ObservableObject {
         if self.waitSeconds == 0 { timer.invalidate() }
       }
     }
+    // (Lined up with other wake-ups: a fifth of a second either way doesn't matter here.)
+    waitTimer?.tolerance = 0.2
   }
 }
 

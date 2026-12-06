@@ -398,6 +398,8 @@ final class WatchPlayer: ObservableObject {
       aheadTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
         MainActor.assumeIsolated { self?.measureAhead() }
       }
+      // (Lined up with other wake-ups: a fifth of a second either way doesn't matter here.)
+      aheadTimer?.tolerance = 0.2
     }
   }
 

@@ -2241,6 +2241,12 @@ func testStreamSource() {
   check(StreamRoute.adFreeServer("proxy.test").source(adFreeForAdsOnly: true) == "ad-free server proxy.test")
 }
 
+/// The recorder can tell how much room is left (it stops before the phone is full).
+func testFreeSpace() {
+  let free = StreamRecorder.freeBytes(at: URL(fileURLWithPath: NSTemporaryDirectory()))
+  check((free ?? 0) > 0, "free space read: \(String(describing: free))")
+}
+
 func testGifMemory() {
   // Per channel: what went through is offered first (newest first, no repeats); what Twitch turned
   // away isn't offered again there (elsewhere it still is); one that went through before stays.
@@ -3140,6 +3146,7 @@ testRecordingJoin()
 testBetterQualityOnlyWhenSteady()
 testStreamSource()
 testGifMemory()
+testFreeSpace()
 testLowLatencyThroughAds()
 testQuietAfterSourceChange()
 testParameterSetLists()

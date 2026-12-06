@@ -334,6 +334,8 @@ final class MultiviewControlsPiP: NSObject, AVPictureInPictureControllerDelegate
         if self.isActive { self.controller?.invalidatePlaybackState() }
       }
     }
+    // (Lined up with other wake-ups: a fifth of a second either way doesn't matter here.)
+    upkeep?.tolerance = 0.2
   }
 
   private func stopDrawing() {
