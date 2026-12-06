@@ -15,6 +15,9 @@ on:
       login:
         description: Channel to play (empty for the most watched)
         default: ""
+      faults:
+        description: Faults on purpose (switch,stall; empty for none)
+        default: "switch,stall"
   schedule:
     - cron: "17 3 * * *"
   push:
@@ -43,6 +46,7 @@ jobs:
         env:
           SOAK_SECONDS: ${{ inputs.seconds || '600' }}
           SOAK_LOGIN: ${{ inputs.login }}
+          SOAK_FAULTS: ${{ github.event_name == 'workflow_dispatch' && inputs.faults || 'switch,stall' }}
         run: .github/scripts/soak.sh
       - uses: actions/upload-artifact@v4
         if: always()

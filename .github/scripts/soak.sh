@@ -23,6 +23,8 @@ xcrun simctl bootstatus "$UDID" -b
 xcrun simctl install "$UDID" build-sim/Kestrel.app
 ARGS=(-KestrelShow soak)
 [ -n "$LOGIN" ] && ARGS+=(-KestrelSoakLogin "$LOGIN")
+# Faults on purpose (quality switches, stalled downloads): what follows them shows in the log.
+[ -n "${SOAK_FAULTS:-}" ] && ARGS+=(-KestrelFault "$SOAK_FAULTS")
 if ! xcrun simctl launch --terminate-running-process "$UDID" "$BUNDLE_ID" "${ARGS[@]}"; then
   echo "SOAK FAILED: the app didn't launch"
   exit 1
@@ -51,6 +53,7 @@ undecoded = count(r"didn't decode")
 stalls = count(r"ran out of video")
 long_stalls = [l for l in log if (m := re.search(r"playing again after ([0-9.]+) s", l)) and float(m.group(1)) > 5]
 resyncs = count(r"the sound was .* off the picture")
+faults = count(r"Fault on purpose")
 half = count(r"went on without it")
 summary = [
   f"app still running: {'yes' if running else 'NO'}",
@@ -59,6 +62,9 @@ summary = [
   f"stalls: {stalls} (over 5 s: {len(long_stalls)})",
   f"segment ends cut short: {half}",
   f"sound put back on the picture: {resyncs}",
+  f"faults on purpose: {faults}",
+] + [
+  "didn't decode: " + l.split("didn't decode ", 1)[1] for l in log if "didn't decode" in l
 ]
 open("soak/summary.txt", "w").write("\n".join(summary) + "\n")
 print("\n".join(summary))

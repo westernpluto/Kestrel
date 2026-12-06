@@ -1279,6 +1279,7 @@ final class KestrelEngine: NSObject {
       }
       noteSegmentAd(at: time)
       if clockRunning {
+        noteFrameContext(video, from: load)
         enqueueVideo(video, pts: time, dts: decodeTime, hidden: false)
       } else if video.isKeyframe || !heldVideo.isEmpty {
         heldVideo.append((video, time, decodeTime))
@@ -1321,6 +1322,36 @@ final class KestrelEngine: NSObject {
         heldAudio.append((audio, time))
       }
     }
+  }
+
+  // MARK: Where a frame that didn't decode came from
+
+  /// The frame being handed to the decoder: its segment and what happened around it, said in the
+  /// log if it doesn't decode (which segment, which quality, how far after its keyframe, and
+  /// whether the segment followed a cut, was asked for again, or began a new quality).
+  private var frameContext = ""
+  private var framesSinceKey = 0
+  private var lastContextRendition: Int?
+  private var lastContextSequence: Int?
+  /// By presentation time, for the decoder's answer (it comes later, on its own).
+  private var decodeContexts: [Int64: String] = [:]
+
+  private func noteFrameContext(_ video: VideoFrame, from load: SegmentLoad) {
+    framesSinceKey = video.isKeyframe ? 0 : framesSinceKey + 1
+    let sequence = load.planned.sequence
+    var notes: [String] = []
+    if load.followsCut { notes.append("after a segment cut short") }
+    if load.followsSkip { notes.append("after the start's skip") }
+    if load.retries > 0 { notes.append("asked for again \(load.retries)×") }
+    if load.planned.discontinuity { notes.append("marked jump") }
+    if let last = lastContextRendition, last != load.rendition, sequence != lastContextSequence { notes.append("first of a new quality") }
+    if sequence != lastContextSequence {
+      lastContextRendition = load.rendition
+      lastContextSequence = sequence
+    }
+    let quality = renditionHeights[load.rendition].map { "\($0)p" } ?? "rendition \(load.rendition)"
+    frameContext = "segment \(sequence) at \(quality), \(video.isKeyframe ? "a keyframe" : "\(framesSinceKey) frames after its keyframe")"
+      + (notes.isEmpty ? "" : "; " + notes.joined(separator: ", "))
   }
 
   private func enqueueVideo(_ frame: VideoFrame, pts time: Int64, dts: Int64, hidden: Bool) {
@@ -1675,6 +1706,10 @@ final class KestrelEngine: NSObject {
   }
 
   private func decode(_ sample: CMSampleBuffer, in session: VTDecompressionSession) {
+    let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+    let key = Int64(pts.convertScale(Self.clock, method: .default).value)
+    decodeContexts[key] = frameContext
+    if decodeContexts.count > 400 { decodeContexts = decodeContexts.filter { $0.key >= key - Int64(Self.clock) * 4 } }
     // Temporal processing: pictures come out in the order they're shown, not decoded.
     let flags: VTDecodeFrameFlags = [._EnableAsynchronousDecompression, ._EnableTemporalProcessing]
     let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: flags, infoFlagsOut: nil) {
@@ -1684,14 +1719,17 @@ final class KestrelEngine: NSObject {
         MainActor.assumeIsolated { self?.decoded(status, picture?.image, pts: pts, duration: duration) }
       }
     }
-    if status != noErr { decodeFailed(status) }
+    if status != noErr { decodeFailed(status, context: frameContext) }
   }
 
   private func decoded(_ status: OSStatus, _ image: CVImageBuffer?, pts: CMTime, duration: CMTime) {
     // (Not once decoding is back in the layer: pictures still on their way are dropped.)
     guard running, !decodeInLayer else { return }
     guard status == noErr, let image else {
-      if status != noErr { decodeFailed(status) }
+      if status != noErr {
+        let key = Int64(pts.convertScale(Self.clock, method: .default).value)
+        decodeFailed(status, context: pts.isValid ? decodeContexts[key] : nil)
+      }
       return
     }
     framesDecoded += 1
@@ -1733,12 +1771,12 @@ final class KestrelEngine: NSObject {
   private var failedRun = 0
   private var failedRunSince: Date?
 
-  private func decodeFailed(_ status: OSStatus) {
+  private func decodeFailed(_ status: OSStatus, context: String? = nil) {
     decodeErrors += 1
     failedRun += 1
     if failedRunSince == nil { failedRunSince = Date() }
     if failedRun == 1 || status != lastDecodeStatus {
-      ActivityLog.shared.add("Kestrel player: a video frame didn't decode (\(status))")
+      ActivityLog.shared.add("Kestrel player: a video frame didn't decode (\(status))" + (context.map { ": \($0)" } ?? ""))
     }
     lastDecodeStatus = status
     lastDecoderError = "decode \(status)"
@@ -2087,9 +2125,38 @@ final class KestrelEngine: NSObject {
     ActivityLog.shared.add(String(format: "Kestrel player: video coming in at %.0f%% of real time; one quality lower", pace * 100))
   }
 
+  // MARK: Faults on purpose (the simulator soak only)
+
+  /// Set by the soak job's launch argument (-KestrelFault switch,stall), never otherwise: the
+  /// player switches quality and has a download stall every so often, so what follows those
+  /// (decode errors above all) shows in the soak's log.
+  static let faults = Set((UserDefaults.standard.string(forKey: "KestrelFault") ?? "").split(separator: ",").map(String.init))
+  private var lastFaultSwitch = Date()
+  private var lastFaultStall = Date()
+
+  private func injectFaults(at now: Date) {
+    guard !Self.faults.isEmpty, clockRunning else { return }
+    if Self.faults.contains("switch"), now.timeIntervalSince(lastFaultSwitch) > 25, renditions.count > 1 {
+      lastFaultSwitch = now
+      let options = Array(renditions.prefix(3))
+      let next = options[((options.firstIndex(of: rendition) ?? 0) + 1) % options.count]
+      ActivityLog.shared.add("Fault on purpose: quality switch to \(renditionHeights[next].map { "\($0)p" } ?? "\(next)")")
+      setRendition(next, byHand: true)
+    }
+    if Self.faults.contains("stall"), now.timeIntervalSince(lastFaultStall) > 40,
+      let load = loads.first(where: { !$0.finished && !$0.handedOver && $0.received > 0 }), let task = load.task
+    {
+      lastFaultStall = now
+      ActivityLog.shared.add("Fault on purpose: segment \(load.planned.sequence)'s download held for 3.5 s (\(load.received / 1024) KB in)")
+      task.suspend()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { task.resume() }
+    }
+  }
+
   private func tick() {
     guard running else { return }
     let tickedAt = Date()
+    injectFaults(at: tickedAt)
     if UIApplication.shared.applicationState != .active { lastInactive = tickedAt }
     let late = tickedAt.timeIntervalSince(lastTick) - 0.25
     lastTick = tickedAt
@@ -2176,6 +2243,7 @@ final class KestrelEngine: NSObject {
         state = .playing
       } else if Date().timeIntervalSince(since) > 12 {
         // Nothing for a long while: start over at live.
+        ActivityLog.shared.add("Kestrel player: stalled over 12 s; starting again at live")
         restart()
       }
       return
@@ -2195,6 +2263,7 @@ final class KestrelEngine: NSObject {
     // (judged by the stream's timestamps, a channel with them half a minute off started over
     // every quarter second and never got going).
     if ahead > 15 {
+      ActivityLog.shared.add(String(format: "Kestrel player: %.0f s in hand (far behind live); starting again at live", ahead))
       restart()
       return
     }
