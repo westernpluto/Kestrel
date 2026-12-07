@@ -517,6 +517,14 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
   }
 
   func badges(channelID: String?) async -> [String: Badge] {
+    await badgesChecked(channelID: channelID).badges
+  }
+
+  /// The badges, and whether both lists came (Twitch's own, and the channel's: subscriber badges,
+  /// its bit badges). A list that didn't come (a timeout, a slow moment) left chat without those
+  /// badges for the whole session, nothing asking again.
+  func badgesChecked(channelID: String?) async -> (badges: [String: Badge], complete: Bool) {
+    var complete = true
     var result: [String: Badge] = [:]
     func add(_ list: [JSONValue]) {
       for b in list {
@@ -529,16 +537,21 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
       result = cached
     } else if let data = try? await query("query null { badges { imageURL(size: DOUBLE) setID title version } }") {
       add(data["badges"].array)
-      if !result.isEmpty { Self.globalBadges.value = result }
+      if !result.isEmpty { Self.globalBadges.value = result } else { complete = false }
+    } else {
+      complete = false
     }
-    if let channelID,
-      let data = try? await query(
+    if let channelID {
+      if let data = try? await query(
         "query null($id: ID) { user(id: $id, lookupType: ALL) { broadcastBadges { imageURL(size: DOUBLE) setID title version } } }",
         variables: ["id": channelID])
-    {
-      add(data["user"]["broadcastBadges"].array)
+      {
+        add(data["user"]["broadcastBadges"].array)
+      } else {
+        complete = false
+      }
     }
-    return result
+    return (result, complete)
   }
 
   // MARK: Playback tokens

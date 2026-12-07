@@ -276,6 +276,12 @@ final class ImagePipeline: @unchecked Sendable {
       return id
     }
     waiting[key] = [(id, completion)]
+    // Still coming from before (asked for, then not wanted for a moment: see `cancel`): this wait
+    // joins it rather than starting it over.
+    if running[key] != nil {
+      lock.unlock()
+      return id
+    }
     lock.unlock()
     // (Off the main thread: whether it's on disk is a look at the disk cache.)
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -304,8 +310,14 @@ final class ImagePipeline: @unchecked Sendable {
     if waiting[key]?.isEmpty == true {
       waiting[key] = nil
       upgrading.remove(key)
-      queued.removeAll { $0.key == key }
-      task = running.removeValue(forKey: key)?.task
+      // Not started yet: never started. Already coming: left to finish into the cache (a few per
+      // host at most, so they don't pile up). Called off part-way, an emote whose row was redrawn
+      // (the keyboard coming up, rotating, a busy chat reusing rows) was asked for again from the
+      // start a moment later, and a big animation over 7TV's slow connection could be restarted
+      // again and again and never show.
+      if let index = queued.firstIndex(where: { $0.key == key }) {
+        task = queued.remove(at: index).task
+      }
     }
     lock.unlock()
     task?.cancel()
@@ -792,7 +804,11 @@ final class LoadingImageView: UIImageView {
   }
 
   func load(_ url: URL?, maxPixels: CGFloat?, fallback: URL?) {
-    guard url != current else { return }
+    // (The same picture again: left as it is, unless it was given up on, blank: then asked for
+    // again. Left blank, an emote whose download failed stayed missing in that message for good,
+    // every redraw of chat, as when the keyboard came up, passing it by.)
+    guard url != current || (gaveUp && shownPicture == nil) else { return }
+    gaveUp = false
     callOff()
     current = url
     showingStill = false
@@ -823,12 +839,15 @@ final class LoadingImageView: UIImageView {
 
   /// What's shown is only a first frame decoded ahead (the picture itself is still to come).
   private var showingStill = false
+  /// Every try for the current picture came to nothing (see `load`).
+  private var gaveUp = false
 
   /// Asks for the picture; if nothing came (the network gave up), asks again a little later while
   /// it's still the one wanted here, rather than staying blank.
   private func request(_ url: URL, maxPixels: CGFloat?, fallback: URL?, attempt: Int) {
     let id = ImagePipeline.shared.load(url, maxPixels: maxPixels, fallback: fallback) { [weak self] image in
       guard let self, self.current == url else { return }
+      if image == nil, attempt >= 4, self.shownPicture == nil { self.gaveUp = true }
       if image == nil, self.shownPicture == nil || self.showingStill, attempt < 4 {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5 * Double(attempt)) { [weak self] in
           guard let self, self.current == url, self.shownPicture == nil || self.showingStill else { return }

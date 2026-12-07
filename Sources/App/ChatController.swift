@@ -211,12 +211,7 @@ final class ChatController: ObservableObject {
       let http = Self.emoteHTTP
       async let history = replay ? [] : ThirdPartyEmotes.recentMessages(login: channel.login, http: http)
       // Badges as soon as they're in (they waited for the recent messages, a slow service at times).
-      Task { [weak self] in
-        let loaded = await TwitchAPI.shared.badges(channelID: channel.id)
-        guard let self, self.running, !loaded.isEmpty else { return }
-        self.badges = loaded
-        self.onUpdate(true)
-      }
+      Task { [weak self] in await self?.loadBadges(attempt: 1) }
       // (Each list shown as it comes, not only once all six are in.)
       async let emoteSets = ThirdPartyEmotes.load(channelID: channel.id, http: http) { [weak self] partial in
         Task { @MainActor in self?.applyEarlyEmotes(partial) }
@@ -293,6 +288,25 @@ final class ChatController: ObservableObject {
 
   /// A list of emotes didn't come (a timeout, a server error): asked for again a little later,
   /// a few times, and the chat redrawn with what it brings (until then those emotes show as words).
+  /// The badges; a list that didn't come (Twitch's own, or the channel's subscriber and bit
+  /// badges) asked for again a little later, a few times, and chat redrawn when it does (they went
+  /// missing for the whole session before).
+  private func loadBadges(attempt: Int) async {
+    let (loaded, complete) = await TwitchAPI.shared.badgesChecked(channelID: channel.id)
+    guard running else { return }
+    if loaded.count > badges.count {
+      badges = loaded
+      onUpdate(true)
+      if attempt > 1 { ActivityLog.shared.add("Chat (\(channel.name)): badges that didn't load at first are in now") }
+    }
+    guard !complete else { return }
+    guard attempt < 5 else {
+      return ActivityLog.shared.add("Chat (\(channel.name)): some badges couldn't be loaded")
+    }
+    try? await Task.sleep(nanoseconds: UInt64(5 * attempt) * 1_000_000_000)
+    await loadBadges(attempt: attempt + 1)
+  }
+
   private func retryEmotes(attempt: Int) {
     let channel = self.channel
     Task { [weak self] in
