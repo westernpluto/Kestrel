@@ -2576,15 +2576,18 @@ final class EmoteGridHeader: UICollectionReusableView {
 /// A light press effect for buttons.
 struct PressableStyle: ButtonStyle {
   var scale: CGFloat = 0.92
+  /// Called as the finger comes down on it (a stream warmed for the tap likely to follow).
+  var onPress: (@MainActor () -> Void)? = nil
 
   func makeBody(configuration: Configuration) -> some View {
-    Pressed(configuration: configuration, scale: scale)
+    Pressed(configuration: configuration, scale: scale, onPress: onPress)
   }
 
   /// With Reduce Motion on, a press only dims (no shrinking).
   private struct Pressed: View {
     let configuration: ButtonStyleConfiguration
     let scale: CGFloat
+    let onPress: (@MainActor () -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -2592,6 +2595,9 @@ struct PressableStyle: ButtonStyle {
         .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
         .opacity(configuration.isPressed ? (reduceMotion ? 0.6 : 0.85) : 1)
         .animation(reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+        .onChange(of: configuration.isPressed) { pressed in
+          if pressed { onPress?() }
+        }
     }
   }
 }

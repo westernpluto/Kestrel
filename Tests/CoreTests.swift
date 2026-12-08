@@ -1572,6 +1572,27 @@ final class ProxyFake: HTTPClient, @unchecked Sendable {
   }
 }
 
+/// A touched stream warmed: the start that follows takes it (Twitch asked once, not twice), and
+/// a warm that's half a minute old isn't used.
+func testMasterWarm() {
+  runAsync {
+    let twitch = FakeTwitch()
+    var config = LowLatencyConfig()
+    config.adFreeServersForAdsOnly = true
+    MasterPlaylistFetch.warm(
+      login: "streamer", codecs: config.codecs, lowLatency: true, proxies: [], checkAccountFirst: false, playerType: config.mainPlayerType,
+      http: twitch, tokens: twitch)
+    // (The tap comes while it's still on its way: the start waits for it.)
+    let session = LowLatencySession(login: "streamer", config: config, http: twitch, tokens: twitch, log: ActivityLog())
+    _ = try! await session.start()
+    check(twitch.tokenRequests.count == 1, "warmed then started: one session asked for (\(twitch.tokenRequests))")
+    // Used once: the next start asks again.
+    let again = LowLatencySession(login: "streamer", config: config, http: twitch, tokens: twitch, log: ActivityLog())
+    _ = try! await again.start()
+    check(twitch.tokenRequests.count == 2, "a second start asks again (\(twitch.tokenRequests))")
+  }
+}
+
 func testAccountRoute() {
   // Signed in with a sub: Twitch says no ads, so the ad-free servers aren't asked at all.
   runAsync {
@@ -3143,6 +3164,7 @@ testSegmentInfoAd()
 testVODComments()
 testStreamTags()
 testAccountRoute()
+testMasterWarm()
 testStoryboard()
 testTokenInfo()
 testDates()

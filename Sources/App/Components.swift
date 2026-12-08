@@ -436,7 +436,7 @@ struct StreamRow: View {
       }
       .contentShape(Rectangle())
     }
-    .buttonStyle(PressableStyle(scale: 0.98))
+    .buttonStyle(PressableStyle(scale: 0.98, onPress: { KestrelController.warm(stream.channel.login) }))
     .contextMenu {
       if holdMenu {
         Button { app.playing = .live(stream.channel) } label: { Label("Watch", systemImage: "play.fill") }
@@ -592,7 +592,7 @@ struct StreamCard: View {
       }
       .contentShape(Rectangle())
     }
-    .buttonStyle(PressableStyle(scale: 0.98))
+    .buttonStyle(PressableStyle(scale: 0.98, onPress: { KestrelController.warm(stream.channel.login) }))
     .contextMenu {
       if showChannel, holdMenu {
         Button { app.playing = .live(stream.channel) } label: { Label("Watch", systemImage: "play.fill") }

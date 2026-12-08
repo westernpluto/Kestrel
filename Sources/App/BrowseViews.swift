@@ -576,7 +576,7 @@ struct SearchView: View {
       }
       .contentShape(Rectangle())
     }
-    .buttonStyle(PressableStyle(scale: 0.98))
+    .buttonStyle(PressableStyle(scale: 0.98, onPress: { KestrelController.warm(stream.channel.login) }))
   }
 }
 

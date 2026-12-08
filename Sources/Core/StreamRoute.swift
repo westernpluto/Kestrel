@@ -67,7 +67,7 @@ enum RouteNote {
 }
 
 enum MasterPlaylistFetch {
-  struct Result {
+  struct Result: Sendable {
     var text: String
     var url: URL
     var route: StreamRoute
@@ -79,6 +79,65 @@ enum MasterPlaylistFetch {
   /// - Parameter checkAccountFirst: signed in: ask Twitch first and skip the ad-free servers when
   ///   it says this account gets no ads (keeps sub-only qualities and Twitch's own low latency).
   static func fetch(
+    login: String, codecs: String, lowLatency: Bool, proxies: [String], checkAccountFirst: Bool, playerType: String,
+    http: HTTPClient, tokens: PlaybackTokenProvider, log: ActivityLog
+  ) async throws -> Result {
+    // Started already, when the stream was touched (see `warm`): that one, rather than asking again.
+    let key = Warm.key(login, codecs, lowLatency, proxies, checkAccountFirst, playerType)
+    if let warmed = await Warm.take(key) { return warmed }
+    return try await fetchNow(
+      login: login, codecs: codecs, lowLatency: lowLatency, proxies: proxies, checkAccountFirst: checkAccountFirst, playerType: playerType,
+      http: http, tokens: tokens, log: log)
+  }
+
+  /// Asks for a stream's session and master playlist ahead (a stream touched: the finger's still on
+  /// it, and the player's opening animation is still to come), kept for half a minute for the
+  /// `fetch` that follows. A start waited for these two round trips, one after the other, after the
+  /// tap; now they're mostly done by then.
+  static func warm(
+    login: String, codecs: String, lowLatency: Bool, proxies: [String], checkAccountFirst: Bool, playerType: String,
+    http: HTTPClient, tokens: PlaybackTokenProvider
+  ) {
+    let key = Warm.key(login, codecs, lowLatency, proxies, checkAccountFirst, playerType)
+    Warm.start(key) {
+      try? await fetchNow(
+        login: login, codecs: codecs, lowLatency: lowLatency, proxies: proxies, checkAccountFirst: checkAccountFirst, playerType: playerType,
+        http: http, tokens: tokens, log: ActivityLog())
+    }
+  }
+
+  /// What `warm` started, by stream and settings: in flight, or done (for half a minute).
+  enum Warm {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var entries: [String: (task: Task<Result?, Never>, at: Date)] = [:]
+    static let keep: TimeInterval = 30
+
+    static func key(_ login: String, _ codecs: String, _ lowLatency: Bool, _ proxies: [String], _ account: Bool, _ playerType: String) -> String {
+      [login.lowercased(), codecs, lowLatency ? "ll" : "", proxies.joined(separator: ","), account ? "acct" : "", playerType].joined(separator: "|")
+    }
+
+    static func start(_ key: String, _ work: @escaping @Sendable () async -> Result?) {
+      lock.lock()
+      defer { lock.unlock() }
+      let now = Date()
+      entries = entries.filter { now.timeIntervalSince($0.value.at) < keep }
+      guard entries[key] == nil else { return }
+      entries[key] = (Task { await work() }, now)
+    }
+
+    /// The warmed result (waited for if still coming), used once.
+    static func take(_ key: String) async -> Result? {
+      let task: Task<Result?, Never>? = {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries.removeValue(forKey: key), Date().timeIntervalSince(entry.at) < keep else { return nil }
+        return entry.task
+      }()
+      return await task?.value
+    }
+  }
+
+  private static func fetchNow(
     login: String, codecs: String, lowLatency: Bool, proxies: [String], checkAccountFirst: Bool, playerType: String,
     http: HTTPClient, tokens: PlaybackTokenProvider, log: ActivityLog
   ) async throws -> Result {

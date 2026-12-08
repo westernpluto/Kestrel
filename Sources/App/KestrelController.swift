@@ -40,14 +40,16 @@ final class KestrelController {
     loadTask = Task { [weak self] in await self?.load() }
   }
 
-  private func load() async {
+  /// The low-latency session's settings, as the player starts one (and as a touched stream is
+  /// warmed with: see `warm`).
+  static func sessionConfig(adFreeProxies: [String]? = nil) -> LowLatencyConfig {
     var config = LowLatencyConfig()
     // H.264, HEVC and AV1 (AV1 in fragmented MP4), as the device decodes them: Twitch only lists
     // its 1440p renditions when the request says HEVC or AV1, and many are AV1.
     config.codecs = AppSettings.shared.codecs
     config.backupStreams = AppSettings.shared.backupStreams
     config.allowLowQualityBackup = AppSettings.shared.allowLowQualityBackup
-    config.adFreeProxies = model?.adFreeProxies ?? AppSettings.shared.adFreeProxyHosts
+    config.adFreeProxies = adFreeProxies ?? AppSettings.shared.adFreeProxyHosts
     // Straight from Twitch, from its servers near the viewer, with an ad-free server's copy only
     // during a stitched ad (a server picked by hand is used throughout). Through an ad-free server
     // from the start, Twitch's server near a viewer in America turned the stream away (403) and the
@@ -55,13 +57,33 @@ final class KestrelController {
     // Straight from Twitch it's steady at about a second and a half, and the breaks Twitch
     // announces leave the stream itself clean (low latency kept through them: see below).
     if case .automatic = AppSettings.shared.adBlocking { config.adFreeServersForAdsOnly = true }
-    adFreeForAdsOnly = config.adFreeServersForAdsOnly
     // Low latency through ad breaks: this player hides any ad video it's handed (see apply), so
     // the newest segment isn't held back (that stalled it at every break).
     config.lowLatencyThroughAds = true
     config.proxyPlaylistsDuringAds = AppSettings.shared.proxyPlaylistsDuringAds
     config.checkAccountFirst = TwitchAuth.shared.session != nil
     config.nearbyServers = AppSettings.shared.nearbyServers
+    return config
+  }
+
+  /// A stream touched (not yet tapped): its session and master playlist asked for now, for the
+  /// start that's likely to follow (see MasterPlaylistFetch.warm). At most one every half second.
+  static func warm(_ login: String) {
+    guard AppSettings.shared.kestrelPlayer else { return }
+    let now = Date()
+    guard now.timeIntervalSince(lastWarm) > 0.5 else { return }
+    lastWarm = now
+    let config = sessionConfig()
+    MasterPlaylistFetch.warm(
+      login: login, codecs: config.codecs, lowLatency: true, proxies: config.adFreeServersForAdsOnly ? [] : config.adFreeProxies,
+      checkAccountFirst: config.checkAccountFirst, playerType: config.mainPlayerType, http: AppSettings.shared.sharedPlaybackClient(),
+      tokens: TwitchAPI.shared)
+  }
+  private static var lastWarm = Date.distantPast
+
+  private func load() async {
+    let config = Self.sessionConfig(adFreeProxies: model?.adFreeProxies)
+    adFreeForAdsOnly = config.adFreeServersForAdsOnly
     let session = LowLatencySession(
       login: login, config: config, http: AppSettings.shared.sharedPlaybackClient(), mediaHTTP: AppSettings.shared.mediaClient(),
       tokens: TwitchAPI.shared
