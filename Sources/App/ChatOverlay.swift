@@ -157,7 +157,21 @@ struct ChatOverlay: View {
           .opacity(controlsShown || resizingFrom != nil ? 1 : 0)
           .allowsHitTesting(controlsShown)
       }
-      .contextMenu { menu }
+      // (Plain values, drawn again only when the background changes: the player's controls redraw
+      // this as latency ticks, and the open menu's text flashed.)
+      .contextMenu {
+        ChatOverlayMenu(
+          opacity: opacity, setOpacity: { opacity = $0 },
+          reset: {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+              widthShare = Self.defaults.width
+              heightShare = Self.defaults.height
+            }
+          },
+          fullHeight: { withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { heightShare = 1 } }
+        )
+        .equatable()
+      }
       .offset(x: origin.x + drag.width, y: origin.y + drag.height)
       .animation(.spring(response: 0.35, dampingFraction: 0.88), value: room)
   }
@@ -238,26 +252,24 @@ struct ChatOverlay: View {
       )
       .accessibilityLabel("Resize chat overlay")
   }
+}
 
-  @ViewBuilder
-  private var menu: some View {
-    Picker("Background", selection: $opacity) {
+/// The chat overlay's hold menu.
+struct ChatOverlayMenu: View, Equatable {
+  let opacity: Double
+  var setOpacity: (Double) -> Void
+  var reset: () -> Void
+  var fullHeight: () -> Void
+
+  static func == (a: Self, b: Self) -> Bool { a.opacity == b.opacity }
+
+  var body: some View {
+    Picker("Background", selection: Binding(get: { opacity }, set: setOpacity)) {
       Text("Clear").tag(0.15)
       Text("See-through").tag(0.4)
       Text("Dark").tag(0.65)
     }
-    Button {
-      withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-        widthShare = Self.defaults.width
-        heightShare = Self.defaults.height
-      }
-    } label: {
-      Label("Reset size", systemImage: "arrow.counterclockwise")
-    }
-    Button {
-      withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { heightShare = 1 }
-    } label: {
-      Label("Full height", systemImage: "arrow.up.and.down")
-    }
+    Button(action: reset) { Label("Reset size", systemImage: "arrow.counterclockwise") }
+    Button(action: fullHeight) { Label("Full height", systemImage: "arrow.up.and.down") }
   }
 }

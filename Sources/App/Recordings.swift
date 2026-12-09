@@ -439,10 +439,26 @@ struct AutoRecordButton: View {
   var font: Font = .title2
   @ObservedObject private var auto = AutoRecorder.shared
 
-  static let heights = [1080, 720, 480, 360]
+  static let heights = AutoRecordMenu.heights
 
   var body: some View {
-    let rule = auto.rule(for: channel.login)
+    // (The menu from plain values, drawn again only when this channel's rule changes: the
+    // recorder publishes each time it checks, every 45 s, and an open menu's text flashed.)
+    AutoRecordMenu(channel: channel, rule: auto.rule(for: channel.login), font: font).equatable()
+  }
+}
+
+struct AutoRecordMenu: View, Equatable {
+  let channel: Channel
+  let rule: AutoRecordRule?
+  var font: Font
+
+  static let heights = [1080, 720, 480, 360]
+  static func == (a: Self, b: Self) -> Bool { a.channel.id == b.channel.id && a.rule == b.rule && a.font == b.font }
+
+  var body: some View {
+    let auto = AutoRecorder.shared
+    let heights = Self.heights
     Menu {
       if let rule {
         Text("Recording whenever they go live (\(rule.qualityLabel))")
@@ -453,7 +469,7 @@ struct AutoRecordButton: View {
         }
       } else {
         Section("Record whenever they go live, even with Kestrel closed") {
-          ForEach(Self.heights, id: \.self) { height in
+          ForEach(heights, id: \.self) { height in
             Button("\(height)p · \(RecordQuality.sizePerHour("\(height)p"))") { auto.schedule(channel, maxHeight: height) }
           }
         }

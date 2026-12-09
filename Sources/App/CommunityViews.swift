@@ -307,16 +307,13 @@ struct RewardsSheet: View {
         await community.refreshDropSession()
         await drops.refresh(claim: AppSettings.shared.autoClaimDrops)
       }
-      .alert(asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) {
-        TextField(asking?.prompt.isEmpty == false ? asking!.prompt : "Your message", text: $text)
-        Button("Redeem") {
-          if let reward = asking { Task { if await community.redeem(reward, text: text) { text = "" } } }
-          asking = nil
+      .background(
+        RewardTextAlert(reward: asking, text: $text, dismiss: { asking = nil }) { reward in
+          let typed = text
+          Task { if await community.redeem(reward, text: typed) { text = "" } }
         }
-        Button("Cancel", role: .cancel) { asking = nil }
-      } message: {
-        Text(asking.map { "\($0.cost) points" } ?? "")
-      }
+        .equatable()
+      )
       .overlay(alignment: .bottom) {
         if let notice = community.notice {
           Text(notice).font(.subheadline.weight(.semibold))
@@ -493,7 +490,7 @@ struct PollBanner: View {
 struct PredictionBanner: View {
   @ObservedObject var community: CommunityModel
   @State private var expanded = true
-  @State private var choosing: ChannelPrediction.Outcome?
+  @State private var choosing: PredictionAmountDialog.Offer?
 
   var body: some View {
     if let prediction = community.prediction {
@@ -531,20 +528,14 @@ struct PredictionBanner: View {
       .padding(.top, 6)
       .foregroundColor(.white)
       .transition(.move(edge: .top).combined(with: .opacity))
-      .confirmationDialog(
-        choosing.map { "Points on \($0.title)" } ?? "", isPresented: Binding(get: { choosing != nil }, set: { if !$0 { choosing = nil } }),
-        titleVisibility: .visible
-      ) {
-        ForEach(amounts, id: \.self) { amount in
-          Button(Format.points(amount) + (amount == balance ? " (all in)" : "")) {
-            if let outcome = choosing { Task { await community.predict(outcome, points: amount) } }
-            choosing = nil
-          }
+      // (Its own view, drawn again only when what it offers changes: the banner's refreshed
+      // every 15 s, and an open choice's text flashed with it.)
+      .background(
+        PredictionAmountDialog(offer: choosing, dismiss: { choosing = nil }) { outcome, amount in
+          Task { await community.predict(outcome, points: amount) }
         }
-        Button("Cancel", role: .cancel) { choosing = nil }
-      } message: {
-        Text("You have \(Format.points(balance)) points")
-      }
+        .equatable()
+      )
     }
   }
 
@@ -565,7 +556,7 @@ struct PredictionBanner: View {
     let canPick = prediction.isOpen && community.signedIn && !community.busy && balance > 0
       && (prediction.myOutcome == nil || prediction.myOutcome == outcome.id)
     return Button {
-      choosing = outcome
+      choosing = PredictionAmountDialog.Offer(outcome: outcome, amounts: amounts, balance: balance)
     } label: {
       VStack(alignment: .leading, spacing: 3) {
         HStack(spacing: 4) {
@@ -582,6 +573,63 @@ struct PredictionBanner: View {
     }
     .buttonStyle(.plain)
     .disabled(!canPick)
+  }
+}
+
+/// The amounts to put on an outcome, as a choice (taken when the outcome was tapped).
+struct PredictionAmountDialog: View, Equatable {
+  struct Offer: Equatable {
+    var outcome: ChannelPrediction.Outcome
+    var amounts: [Int]
+    var balance: Int
+  }
+  let offer: Offer?
+  var dismiss: () -> Void
+  var place: (ChannelPrediction.Outcome, Int) -> Void
+
+  static func == (a: Self, b: Self) -> Bool { a.offer == b.offer }
+
+  var body: some View {
+    Color.clear.confirmationDialog(
+      offer.map { "Points on \($0.outcome.title)" } ?? "", isPresented: Binding(get: { offer != nil }, set: { if !$0 { dismiss() } }),
+      titleVisibility: .visible
+    ) {
+      if let offer {
+        ForEach(offer.amounts, id: \.self) { amount in
+          Button(Format.points(amount) + (amount == offer.balance ? " (all in)" : "")) {
+            place(offer.outcome, amount)
+            dismiss()
+          }
+        }
+      }
+      Button("Cancel", role: .cancel) { dismiss() }
+    } message: {
+      Text("You have \(Format.points(offer?.balance ?? 0)) points")
+    }
+  }
+}
+
+/// A reward's text, asked for (its own view, drawn again only when the reward changes: the
+/// sheet's points refresh every minute, and the open box flashed with it).
+struct RewardTextAlert: View, Equatable {
+  let reward: ChannelReward?
+  let text: Binding<String>
+  var dismiss: () -> Void
+  var redeem: (ChannelReward) -> Void
+
+  static func == (a: Self, b: Self) -> Bool { a.reward == b.reward }
+
+  var body: some View {
+    Color.clear.alert(reward?.title ?? "", isPresented: Binding(get: { reward != nil }, set: { if !$0 { dismiss() } })) {
+      TextField(reward.map { $0.prompt.isEmpty ? "Your message" : $0.prompt } ?? "", text: text)
+      Button("Redeem") {
+        if let reward { redeem(reward) }
+        dismiss()
+      }
+      Button("Cancel", role: .cancel) { dismiss() }
+    } message: {
+      Text(reward.map { "\($0.cost) points" } ?? "")
+    }
   }
 }
 
