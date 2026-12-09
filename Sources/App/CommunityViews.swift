@@ -15,6 +15,8 @@ final class CommunityModel: ObservableObject {
   @Published private(set) var prediction: ChannelPrediction?
   /// The drop being earned here (nil: none, or not known yet).
   @Published private(set) var dropSession: DropSession?
+  /// What the channel's streaming now (drops go by game).
+  @Published private(set) var gameName: String?
   /// A short word on what just happened (a redemption, a vote, a claim), shown for a moment.
   @Published var notice: String?
   @Published private(set) var busy = false
@@ -174,7 +176,22 @@ final class CommunityModel: ObservableObject {
 
   func refreshDropSession() async {
     guard signedIn, !channel.id.isEmpty else { return }
+    if let page = try? await TwitchAPI.shared.channelPage(login: channel.login) { gameName = page.stream?.category?.name }
     dropSession = try? await TwitchAPI.shared.dropSession(channelID: channel.id)
+    // (The campaigns themselves, if not looked at for a while: the button shows drops here.)
+    if DropsWatcher.shared.lastChecked.map({ Date().timeIntervalSince($0) > 600 }) ?? true {
+      await DropsWatcher.shared.refresh(claim: AppSettings.shared.autoClaimDrops)
+    }
+  }
+
+  /// The campaigns in progress this channel counts toward: for the game it's streaming, or holding
+  /// the drop Twitch says is being earned here.
+  var dropCampaigns: [DropCampaign] {
+    DropsWatcher.shared.campaigns.filter { campaign in
+      if let session = dropSession, campaign.drops.contains(where: { $0.id == session.dropID }) { return true }
+      guard let game = gameName ?? dropSession?.gameName, !game.isEmpty else { return false }
+      return campaign.game.caseInsensitiveCompare(game) == .orderedSame
+    }
   }
 
   /// Runs a request with twitch.tv's integrity proof; once more with a fresh proof if it's turned down.
@@ -201,18 +218,27 @@ extension Community {
 
 struct PointsButton: View {
   @ObservedObject var community: CommunityModel
+  @ObservedObject private var drops = DropsWatcher.shared
   @State private var showRewards = false
 
   var body: some View {
-    if let points = community.points, points.enabled, community.signedIn, let balance = points.balance {
+    let balance = community.points.flatMap { $0.enabled ? $0.balance : nil }
+    let earning = !community.dropCampaigns.isEmpty || community.dropSession != nil
+    if community.signedIn, balance != nil || earning {
       Button {
         showRewards = true
       } label: {
         HStack(spacing: 4) {
-          Image(systemName: points.claimID != nil ? "gift.fill" : "circle.hexagongrid.fill")
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundColor(points.claimID != nil ? .yellow : .accentTeal)
-          Text(Format.points(balance)).font(.caption.weight(.semibold).monospacedDigit())
+          if let balance {
+            Image(systemName: community.points?.claimID != nil ? "gift.fill" : "circle.hexagongrid.fill")
+              .font(.system(size: 13, weight: .semibold))
+              .foregroundColor(community.points?.claimID != nil ? .yellow : .accentTeal)
+            Text(Format.points(balance)).font(.caption.weight(.semibold).monospacedDigit())
+          }
+          // Drops being earned here: a small gift beside the points (or on its own).
+          if earning {
+            Image(systemName: "shippingbox.fill").font(.system(size: 12, weight: .semibold)).foregroundColor(.purple)
+          }
         }
         .padding(.horizontal, 8)
         .frame(height: 36)
@@ -220,7 +246,7 @@ struct PointsButton: View {
         .foregroundColor(.white)
       }
       .buttonStyle(PressableStyle())
-      .accessibilityLabel("\(points.name): \(balance)")
+      .accessibilityLabel(balance.map { "\(community.points?.name ?? "Points"): \($0)" } ?? "Drops")
       .sheet(isPresented: $showRewards) { RewardsSheet(community: community) }
     }
   }
@@ -257,10 +283,6 @@ struct RewardsSheet: View {
                   .buttonStyle(.borderedProminent)
               }
             }
-            if let drop = community.dropSession {
-              Label("Drop: \(drop.minutesWatched) of \(drop.minutesRequired) min (\(drop.gameName))", systemImage: "gift")
-                .font(.subheadline).foregroundColor(.secondary)
-            }
           } footer: {
             if AppSettings.shared.autoClaimPoints { Text("The bonus is claimed by itself while you watch.") }
           }
@@ -275,11 +297,16 @@ struct RewardsSheet: View {
         } else {
           ProgressView().frame(maxWidth: .infinity)
         }
+        dropsSection
       }
       .navigationTitle(community.channel.name)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-      .task { await community.refreshPoints() }
+      .task {
+        await community.refreshPoints()
+        await community.refreshDropSession()
+        await drops.refresh(claim: AppSettings.shared.autoClaimDrops)
+      }
       .alert(asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) {
         TextField(asking?.prompt.isEmpty == false ? asking!.prompt : "Your message", text: $text)
         Button("Redeem") {
@@ -301,6 +328,40 @@ struct RewardsSheet: View {
               try? await Task.sleep(nanoseconds: 2_500_000_000)
               community.notice = nil
             }
+        }
+      }
+    }
+  }
+
+  @ObservedObject private var drops = DropsWatcher.shared
+
+  /// The drops being earned on this channel: its campaigns in progress (by the game it's
+  /// streaming), each drop's progress, and Claim once earned.
+  @ViewBuilder private var dropsSection: some View {
+    if community.signedIn {
+      let campaigns = community.dropCampaigns
+      Section {
+        if campaigns.isEmpty {
+          if let session = community.dropSession {
+            Label("\(session.minutesWatched) of \(session.minutesRequired) min toward a drop (\(session.gameName))", systemImage: "gift")
+              .font(.subheadline)
+          } else if drops.loading {
+            ProgressView().frame(maxWidth: .infinity)
+          } else {
+            Text(community.gameName.map { "No drops in progress for \($0) on your account." } ?? "No drops in progress here.")
+              .font(.subheadline).foregroundColor(.secondary)
+          }
+        }
+        ForEach(campaigns) { campaign in
+          Text(campaign.name + (campaign.endsAt.map { " · ends \(Format.relative($0))" } ?? ""))
+            .font(.caption.weight(.semibold)).foregroundColor(.secondary)
+          ForEach(campaign.drops) { drop in DropRow(drop: drop) }
+        }
+      } header: {
+        Text("Drops")
+      } footer: {
+        if !campaigns.isEmpty, let session = community.dropSession {
+          Text("Earning now: \(session.minutesWatched) of \(session.minutesRequired) min. Drops count while you watch here, signed in.")
         }
       }
     }
@@ -624,7 +685,7 @@ struct DropsView: View {
       }
       ForEach(watcher.campaigns) { campaign in
         Section {
-          ForEach(campaign.drops) { drop in dropRow(drop) }
+          ForEach(campaign.drops) { drop in DropRow(drop: drop) }
         } header: {
           HStack(spacing: 8) {
             RemoteImage(url: campaign.imageURL.flatMap(URL.init(string:))).frame(width: 24, height: 32).clipShape(RoundedRectangle(cornerRadius: 3))
@@ -642,7 +703,14 @@ struct DropsView: View {
     .task { await watcher.refresh(claim: settings.autoClaimDrops) }
   }
 
-  private func dropRow(_ drop: DropCampaign.TimedDrop) -> some View {
+}
+
+/// One drop: what it gives, how far along, and Claim once it's earned.
+struct DropRow: View {
+  let drop: DropCampaign.TimedDrop
+  @ObservedObject private var watcher = DropsWatcher.shared
+
+  var body: some View {
     HStack(spacing: 12) {
       RemoteImage(url: drop.rewardImageURL.flatMap(URL.init(string:)), contentMode: .fit).frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: 6))
       VStack(alignment: .leading, spacing: 4) {
