@@ -34,6 +34,7 @@ struct KestrelApp: App {
         PlaybackWarmup.run()
         LiveNotifier.shared.appBecameActive()
         AutoRecorder.shared.appBecameActive()
+        DropsWatcher.shared.appBecameActive()
       case .background:
         LiveNotifier.shared.appEnteredBackground()
         AutoRecorder.shared.appEnteredBackground()

@@ -207,7 +207,7 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
     }
   }
 
-  private func request(body: [String: Any], anonymous: Bool = false) throws -> URLRequest {
+  func request(body: [String: Any], anonymous: Bool = false) throws -> URLRequest {
     var request = URLRequest(url: URL(string: "https://gql.twitch.tv/gql")!)
     request.httpMethod = "POST"
     request.timeoutInterval = 10
@@ -233,7 +233,7 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
     try await send(["query": text, "variables": variables], anonymous: !authenticated)
   }
 
-  private func send(_ body: [String: Any], anonymous: Bool = false, via client: HTTPClient? = nil) async throws -> JSONValue {
+  func send(_ body: [String: Any], anonymous: Bool = false, via client: HTTPClient? = nil) async throws -> JSONValue {
     var body = body
     if !Self.tagsSupported, let text = body["query"] as? String { body["query"] = Self.withoutTags(text) }
     do {
@@ -253,7 +253,7 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
   }
   private static let tagFields = "freeformTags { name }"
 
-  private func perform(_ request: URLRequest, via client: HTTPClient? = nil) async throws -> JSONValue {
+  func perform(_ request: URLRequest, via client: HTTPClient? = nil) async throws -> JSONValue {
     let (data, response) = try await (client ?? http).data(for: request)
     guard let object = try? JSONSerialization.jsonObject(with: data) else {
       throw response.statusCode == 200 ? TwitchAPIError.decoding : TwitchAPIError.http(response.statusCode)

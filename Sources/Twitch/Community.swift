@@ -1,0 +1,334 @@
+// Channel points, polls and drops: Twitch's own (private) GraphQL, as twitch.tv uses it. Reading
+// works with the account's token; spending, voting and claiming also want the website's integrity
+// proof (`headers`, from TwitchIntegrity), as following and GIFs do.
+
+import Foundation
+
+#if canImport(FoundationNetworking)
+  import FoundationNetworking
+#endif
+
+// MARK: - Channel points
+
+struct ChannelReward: Identifiable, Equatable, Sendable {
+  var id: String
+  var title: String
+  var cost: Int
+  var prompt: String
+  var needsText: Bool
+  var enabled: Bool
+  var paused: Bool
+  var inStock: Bool
+  var imageURL: String?
+  var color: String?
+  var cooldownEndsAt: Date?
+
+  /// Can be redeemed now (not counting what it costs).
+  var available: Bool { enabled && !paused && inStock && (cooldownEndsAt.map { $0 <= Date() } ?? true) }
+}
+
+struct ChannelPoints: Equatable, Sendable {
+  var channelID: String
+  /// The account's points on this channel (nil: not signed in, or points are off here).
+  var balance: Int?
+  /// The bonus waiting to be claimed (Twitch's chest, every 15 minutes or so of watching).
+  var claimID: String?
+  /// What the channel calls its points ("Channel Points" when it hasn't named them).
+  var name: String
+  var iconURL: String?
+  var enabled: Bool
+  var rewards: [ChannelReward]
+
+  /// Reads `ChannelPointsContext`'s answer (its `data`).
+  static func parse(_ data: JSONValue) -> ChannelPoints? {
+    let channel = data["community"]["channel"]
+    guard let id = channel["id"].string else { return nil }
+    let settings = channel["communityPointsSettings"]
+    let points = channel["self"]["communityPoints"]
+    let rewards = settings["customRewards"].array.compactMap { r -> ChannelReward? in
+      guard let id = r["id"].string, let title = r["title"].string, let cost = r["cost"].int else { return nil }
+      return ChannelReward(
+        id: id, title: title, cost: cost, prompt: r["prompt"].string ?? "", needsText: r["isUserInputRequired"].bool ?? false,
+        enabled: r["isEnabled"].bool ?? true, paused: r["isPaused"].bool ?? false, inStock: r["isInStock"].bool ?? true,
+        imageURL: r["image"]["url2x"].string ?? r["defaultImage"]["url2x"].string, color: r["backgroundColor"].string,
+        cooldownEndsAt: r["cooldownExpiresAt"].string.flatMap(Community.date))
+    }
+    .filter(\.enabled)
+    .sorted { $0.cost < $1.cost }
+    return ChannelPoints(
+      channelID: id, balance: points["balance"].int, claimID: points["availableClaim"]["id"].string,
+      name: settings["name"].string.flatMap { $0.isEmpty ? nil : $0 } ?? "Channel Points",
+      iconURL: settings["image"]["url2x"].string, enabled: settings["isEnabled"].bool ?? true, rewards: rewards)
+  }
+}
+
+// MARK: - Polls
+
+struct ChannelPoll: Equatable, Sendable {
+  struct Choice: Identifiable, Equatable, Sendable {
+    var id: String
+    var title: String
+    var votes: Int
+  }
+  var id: String
+  var title: String
+  /// "ACTIVE" while it can be voted in; ended ones are shown for a moment with their result.
+  var status: String
+  var endsAt: Date?
+  var choices: [Choice]
+  /// Extra votes for channel points, and what each costs (nil: not on).
+  var pointsPerExtraVote: Int?
+  /// The choices this account voted for.
+  var myChoices: Set<String>
+  var userID: String?
+
+  var isActive: Bool { status == "ACTIVE" }
+  var totalVotes: Int { choices.reduce(0) { $0 + $1.votes } }
+
+  /// Reads the poll query's answer (its `data`).
+  static func parse(_ data: JSONValue, now: Date = Date()) -> ChannelPoll? {
+    let poll = data["user"]["viewablePoll"]
+    guard let id = poll["id"].string else { return nil }
+    let choices = poll["choices"].array.compactMap { c -> Choice? in
+      guard let id = c["id"].string else { return nil }
+      return Choice(id: id, title: c["title"].string ?? "", votes: c["votes"]["total"].int ?? c["totalVoters"].int ?? 0)
+    }
+    let pointsVotes = poll["settings"]["communityPointsVotes"]
+    let mine = Set(poll["self"]["voter"]["choices"].array.compactMap { $0["pollChoice"]["id"].string })
+    let remaining = poll["remainingDurationMilliseconds"].int
+    return ChannelPoll(
+      id: id, title: poll["title"].string ?? "Poll", status: poll["status"].string ?? "ACTIVE",
+      endsAt: remaining.map { now.addingTimeInterval(Double($0) / 1000) }, choices: choices,
+      pointsPerExtraVote: pointsVotes["isEnabled"].bool == true ? pointsVotes["cost"].int : nil, myChoices: mine,
+      userID: data["currentUser"]["id"].string)
+  }
+
+  static let query = """
+    query ChannelPollContext($login: String!) {
+      user(login: $login) {
+        viewablePoll {
+          id title status remainingDurationMilliseconds
+          settings { communityPointsVotes { isEnabled cost } }
+          choices { id title totalVoters votes { total } }
+          self { voter { choices { pollChoice { id } } } }
+        }
+      }
+      currentUser { id }
+    }
+    """
+}
+
+// MARK: - Drops
+
+struct DropCampaign: Identifiable, Equatable, Sendable {
+  struct TimedDrop: Identifiable, Equatable, Sendable {
+    var id: String
+    var name: String
+    var reward: String
+    var rewardImageURL: String?
+    var minutesRequired: Int
+    var minutesWatched: Int
+    /// Set once the drop's earned and can be claimed.
+    var instanceID: String?
+    var claimed: Bool
+    var endsAt: Date?
+
+    var claimable: Bool { !claimed && instanceID != nil }
+    var progress: Double { minutesRequired > 0 ? min(1, Double(minutesWatched) / Double(minutesRequired)) : 0 }
+  }
+  var id: String
+  var name: String
+  var game: String
+  var imageURL: String?
+  var endsAt: Date?
+  var drops: [TimedDrop]
+
+  /// Reads the `Inventory` answer (its `data`): the campaigns in progress.
+  static func parseInventory(_ data: JSONValue) -> [DropCampaign] {
+    data["currentUser"]["inventory"]["dropCampaignsInProgress"].array.compactMap { c in
+      guard let id = c["id"].string else { return nil }
+      let drops = c["timeBasedDrops"].array.compactMap { d -> TimedDrop? in
+        guard let dropID = d["id"].string else { return nil }
+        let benefit = d["benefitEdges"][0]["benefit"]
+        let mine = d["self"]
+        return TimedDrop(
+          id: dropID, name: d["name"].string ?? "", reward: benefit["name"].string ?? d["name"].string ?? "",
+          rewardImageURL: benefit["imageAssetURL"].string, minutesRequired: d["requiredMinutesWatched"].int ?? 0,
+          minutesWatched: mine["currentMinutesWatched"].int ?? 0, instanceID: mine["dropInstanceID"].string,
+          claimed: mine["isClaimed"].bool ?? false, endsAt: d["endAt"].string.flatMap(Community.date))
+      }
+      return DropCampaign(
+        id: id, name: c["name"].string ?? "", game: c["game"]["displayName"].string ?? c["game"]["name"].string ?? "",
+        imageURL: c["imageURL"].string ?? c["game"]["boxArtURL"].string, endsAt: c["endAt"].string.flatMap(Community.date), drops: drops)
+    }
+  }
+}
+
+/// The drop being earned on the channel being watched (`DropCurrentSessionContext`).
+struct DropSession: Equatable, Sendable {
+  var dropID: String
+  var gameName: String
+  var minutesWatched: Int
+  var minutesRequired: Int
+
+  static func parse(_ data: JSONValue) -> DropSession? {
+    let session = data["currentUser"]["dropCurrentSession"]
+    guard let id = session["dropID"].string else { return nil }
+    return DropSession(
+      dropID: id, gameName: session["game"]["displayName"].string ?? session["game"]["name"].string ?? "",
+      minutesWatched: session["currentMinutesWatched"].int ?? 0, minutesRequired: session["requiredMinutesWatched"].int ?? 0)
+  }
+}
+
+enum Community {
+  static func date(_ string: String) -> Date? {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let date = formatter.date(from: string) { return date }
+    formatter.formatOptions = [.withInternetDateTime]
+    return formatter.date(from: string)
+  }
+
+  /// Twitch's stored queries (the hashes twitch.tv sends).
+  static let channelPointsHash = "374314de591e69925fce3ddc2bcf085796f56ebb8cad67a0daa3165c03adc345"
+  static let claimPointsHash = "46aaeebe02c99afdf4fc97c7c0cba964124bf6b0af229395f1f6d1feed05b3d0"
+  static let redeemHash = "d56249a7adb4978898ea3412e196688d4ac3cea1c0c2dfd65561d229ea5dcc42"
+  static let inventoryHash = "8337eb8541b314040b0edde0c09c5c7a2783ba1960aa9edfbf3bac16d0fec404"
+  static let dropSessionHash = "4d06b702d25d652afb9ef835d2a550031f1cf762b193523a92166f40ea3d142b"
+  static let claimDropHash = "a455deea71bdc9015b78eb49f4acfbce8baa7ccbedd28e549bb025bd0f751930"
+
+  static func persisted(_ name: String, _ hash: String, _ variables: [String: Any]) -> [String: Any] {
+    ["operationName": name, "variables": variables, "extensions": ["persistedQuery": ["version": 1, "sha256Hash": hash] as [String: Any]]]
+  }
+
+  /// A transaction ID as twitch.tv makes them (32 hex characters).
+  static func transactionID() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
+
+  /// The error code a mutation's answer carries, if any (`error { code }`, a status string, or a
+  /// GraphQL error).
+  static func errorCode(_ payload: JSONValue) -> String? {
+    if let code = payload["error"]["code"].string, !code.isEmpty { return code }
+    return nil
+  }
+}
+
+enum CommunityError: Error, LocalizedError {
+  case refused(String)
+  case integrity
+  var errorDescription: String? {
+    switch self {
+    case .refused(let code): return Community.describe(code)
+    case .integrity: return "Twitch's security check didn't pass. Try again in a moment."
+    }
+  }
+}
+
+extension Community {
+  /// What a refusal means, in words.
+  static func describe(_ code: String) -> String {
+    switch code {
+    case "NOT_ENOUGH_POINTS", "INSUFFICIENT_POINTS": return "Not enough points"
+    case "COOLDOWN", "GLOBAL_COOLDOWN", "PER_USER_COOLDOWN": return "On cooldown"
+    case "MAX_PER_STREAM", "MAX_PER_USER_PER_STREAM": return "Redeemed as often as allowed this stream"
+    case "DISABLED", "PAUSED", "NOT_FOUND": return "Not available right now"
+    case "PROPERTIES_MISMATCH": return "The reward changed; try again"
+    case "TOO_MANY_VOTES", "ALREADY_VOTED": return "Already voted"
+    case "POLL_NOT_ACTIVE", "POLL_ENDED": return "The poll has ended"
+    case "DROP_INSTANCE_ALREADY_CLAIMED": return "Already claimed"
+    default: return code.lowercased().replacingOccurrences(of: "_", with: " ").capitalized
+    }
+  }
+}
+
+extension TwitchAPI {
+  /// A mutation as twitch.tv sends it: the account's token and the integrity proof (`headers`).
+  private func mutate(_ body: [String: Any], headers: [String: String]) async throws -> JSONValue {
+    guard TwitchAuth.shared.session != nil else { throw TwitchAPIError.gql("Not signed in") }
+    var request = try request(body: body)
+    for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+    if !headers.isEmpty {
+      request.setValue("https://www.twitch.tv", forHTTPHeaderField: "Origin")
+      request.setValue("https://www.twitch.tv/", forHTTPHeaderField: "Referer")
+    }
+    do {
+      return try await perform(request)
+    } catch TwitchAPIError.gql(let message) where message.localizedCaseInsensitiveContains("integrity") {
+      throw CommunityError.integrity
+    }
+  }
+
+  // Channel points
+
+  func channelPoints(login: String) async throws -> ChannelPoints? {
+    let data = try await send(
+      Community.persisted("ChannelPointsContext", Community.channelPointsHash, ["channelLogin": login.lowercased()]),
+      anonymous: TwitchAuth.shared.session == nil)
+    return ChannelPoints.parse(data)
+  }
+
+  /// Claims the bonus chest; the new balance if Twitch says it.
+  func claimPointsBonus(channelID: String, claimID: String, headers: [String: String]) async throws -> Int? {
+    let data = try await mutate(
+      Community.persisted("ClaimCommunityPoints", Community.claimPointsHash, ["input": ["channelID": channelID, "claimID": claimID]]),
+      headers: headers)
+    let payload = data["claimCommunityPoints"]
+    if let code = Community.errorCode(payload) { throw CommunityError.refused(code) }
+    return payload["currentPoints"].int
+  }
+
+  /// Redeems a reward; the balance after, if Twitch says it.
+  func redeem(_ reward: ChannelReward, channelID: String, text: String?, headers: [String: String]) async throws -> Int? {
+    var input: [String: Any] = [
+      "channelID": channelID, "cost": reward.cost, "pricingType": "POINTS", "rewardID": reward.id, "title": reward.title,
+      "transactionID": Community.transactionID(), "prompt": reward.prompt.isEmpty ? NSNull() : reward.prompt,
+    ]
+    if let text, !text.trimmingCharacters(in: .whitespaces).isEmpty { input["textInput"] = text }
+    let data = try await mutate(Community.persisted("RedeemCustomReward", Community.redeemHash, ["input": input]), headers: headers)
+    let payload = data["redeemCommunityPointsCustomReward"]
+    if let code = Community.errorCode(payload) { throw CommunityError.refused(code) }
+    return payload["balance"].int
+  }
+
+  // Polls
+
+  func poll(login: String) async throws -> ChannelPoll? {
+    ChannelPoll.parse(try await query(ChannelPoll.query, variables: ["login": login.lowercased()], authenticated: TwitchAuth.shared.session != nil))
+  }
+
+  func vote(in poll: ChannelPoll, choice: String, extraVotes: Int = 0, headers: [String: String]) async throws {
+    guard let userID = poll.userID ?? TwitchAuth.shared.session?.userID else { throw TwitchAPIError.gql("Not signed in") }
+    var input: [String: Any] = ["pollID": poll.id, "choiceID": choice, "userID": userID, "voteID": UUID().uuidString.lowercased()]
+    if extraVotes > 0, let cost = poll.pointsPerExtraVote { input["tokens"] = ["channelPoints": extraVotes * cost] }
+    let data = try await mutate(
+      [
+        "query": "mutation VoteInPoll($input: VoteInPollInput!) { voteInPoll(input: $input) { error { code } } }",
+        "variables": ["input": input],
+      ], headers: headers)
+    if let code = Community.errorCode(data["voteInPoll"]) { throw CommunityError.refused(code) }
+  }
+
+  // Drops
+
+  func dropCampaigns() async throws -> [DropCampaign] {
+    guard TwitchAuth.shared.session != nil else { return [] }
+    let data = try await send(Community.persisted("Inventory", Community.inventoryHash, ["fetchRewardCampaigns": false]))
+    return DropCampaign.parseInventory(data)
+  }
+
+  func dropSession(channelID: String) async throws -> DropSession? {
+    guard TwitchAuth.shared.session != nil else { return nil }
+    let data = try await send(
+      Community.persisted("DropCurrentSessionContext", Community.dropSessionHash, ["channelID": channelID, "channelLogin": ""]))
+    return DropSession.parse(data)
+  }
+
+  func claimDrop(instanceID: String, headers: [String: String]) async throws {
+    let data = try await mutate(
+      Community.persisted("DropsPage_ClaimDropRewards", Community.claimDropHash, ["input": ["dropInstanceID": instanceID]]), headers: headers)
+    let payload = data["claimDropRewards"]
+    if let status = payload["status"].string, !["ELIGIBLE_FOR_ALL", "DROP_INSTANCE_ALREADY_CLAIMED"].contains(status) {
+      throw CommunityError.refused(status)
+    }
+    if payload.isNull { throw CommunityError.refused("NOT_CLAIMED") }
+  }
+}

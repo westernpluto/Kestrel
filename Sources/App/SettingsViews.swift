@@ -81,6 +81,11 @@ struct SettingsView: View {
         } label: {
           SettingsRow(title: "Recordings", systemImage: "record.circle", color: .pink)
         }
+        NavigationLink {
+          DropsView()
+        } label: {
+          SettingsRow(title: "Drops & channel points", systemImage: "gift.fill", color: .purple)
+        }
       }
 
       Section {

@@ -1593,6 +1593,70 @@ func testMasterWarm() {
   }
 }
 
+/// Channel points, polls and drops read from Twitch's answers (a real channel's points context,
+/// captured; a poll and an inventory as Twitch shapes them).
+func testCommunity() {
+  let dir = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent()
+  if let data = try? Data(contentsOf: dir.appendingPathComponent("twitch_channel_points.json")),
+    let object = try? JSONSerialization.jsonObject(with: data)
+  {
+    let points = ChannelPoints.parse(JSONValue(object)["data"])
+    check(points?.channelID == "71092938", "points: the channel")
+    check(points?.balance == nil && points?.claimID == nil, "points: signed out, no balance or claim")
+    check(points.map { $0.rewards.allSatisfy(\.enabled) } ?? false, "points: only enabled rewards")
+    check(points.map { $0.rewards.map(\.cost) == $0.rewards.map(\.cost).sorted() } ?? false, "points: cheapest first")
+  } else {
+    check(false, "channel points fixture")
+  }
+  let signedIn = JSONValue([
+    "community": ["channel": [
+      "id": "1", "self": ["communityPoints": ["balance": 1234, "availableClaim": ["id": "claim-9"]]],
+      "communityPointsSettings": ["name": "Bones", "isEnabled": true, "customRewards": [
+        ["id": "r2", "title": "Hydrate", "cost": 500, "isEnabled": true, "isPaused": false, "isInStock": true, "isUserInputRequired": false],
+        ["id": "r1", "title": "Say something", "cost": 100, "prompt": "Your message", "isEnabled": true, "isUserInputRequired": true,
+         "cooldownExpiresAt": "2099-01-01T00:00:00Z"],
+        ["id": "r3", "title": "Off", "cost": 1, "isEnabled": false],
+      ]],
+    ]],
+  ] as [String: Any])
+  let mine = ChannelPoints.parse(signedIn)
+  check(mine?.balance == 1234 && mine?.claimID == "claim-9" && mine?.name == "Bones", "points: balance, claim, name")
+  check(mine?.rewards.map(\.id) == ["r1", "r2"], "points: enabled ones, cheapest first: \(String(describing: mine?.rewards.map(\.id)))")
+  check(mine?.rewards.first?.needsText == true && mine?.rewards.first?.available == false, "points: text wanted, on cooldown")
+  let pollData = JSONValue([
+    "user": ["viewablePoll": [
+      "id": "p1", "title": "Best map?", "status": "ACTIVE", "remainingDurationMilliseconds": 30000,
+      "settings": ["communityPointsVotes": ["isEnabled": true, "cost": 100]],
+      "choices": [["id": "a", "title": "Dust", "votes": ["total": 7]], ["id": "b", "title": "Mirage", "votes": ["total": 3]]],
+      "self": ["voter": ["choices": [["pollChoice": ["id": "b"]]]]],
+    ]],
+    "currentUser": ["id": "42"],
+  ] as [String: Any])
+  let now = Date()
+  let poll = ChannelPoll.parse(pollData, now: now)
+  check(poll?.isActive == true && poll?.totalVotes == 10 && poll?.myChoices == ["b"], "poll: active, votes, mine")
+  check(poll?.pointsPerExtraVote == 100 && poll?.userID == "42", "poll: extra votes for points, who")
+  check(abs((poll?.endsAt?.timeIntervalSince(now) ?? 0) - 30) < 0.01, "poll: ends in 30 s")
+  check(ChannelPoll.parse(JSONValue(["user": ["viewablePoll": NSNull()]] as [String: Any])) == nil, "poll: none")
+  let inventory = JSONValue([
+    "currentUser": ["inventory": ["dropCampaignsInProgress": [[
+      "id": "c1", "name": "Winter drops", "game": ["displayName": "Rust"], "endAt": "2099-01-01T00:00:00Z",
+      "timeBasedDrops": [
+        ["id": "d1", "name": "Hat", "requiredMinutesWatched": 60, "benefitEdges": [["benefit": ["name": "Winter hat", "imageAssetURL": "https://x/hat.png"]]],
+         "self": ["currentMinutesWatched": 60, "dropInstanceID": "inst-1", "isClaimed": false]],
+        ["id": "d2", "name": "Coat", "requiredMinutesWatched": 120, "benefitEdges": [["benefit": ["name": "Coat"]]],
+         "self": ["currentMinutesWatched": 30, "isClaimed": false]],
+      ],
+    ]]]],
+  ] as [String: Any])
+  let campaigns = DropCampaign.parseInventory(inventory)
+  check(campaigns.count == 1 && campaigns.first?.game == "Rust" && campaigns.first?.drops.count == 2, "drops: the campaign")
+  check(campaigns.first?.drops.first?.claimable == true && campaigns.first?.drops.last?.claimable == false, "drops: which can be claimed")
+  check(campaigns.first?.drops.last?.progress == 0.25, "drops: progress")
+  check(Community.describe("NOT_ENOUGH_POINTS") == "Not enough points", "refusals in words")
+  check(Community.transactionID().count == 32, "transaction IDs")
+}
+
 func testAccountRoute() {
   // Signed in with a sub: Twitch says no ads, so the ad-free servers aren't asked at all.
   runAsync {
@@ -3164,6 +3228,7 @@ testSegmentInfoAd()
 testVODComments()
 testStreamTags()
 testAccountRoute()
+testCommunity()
 testMasterWarm()
 testStoryboard()
 testTokenInfo()

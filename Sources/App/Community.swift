@@ -1,0 +1,528 @@
+// Channel points (balance, the bonus claimed by itself, rewards to redeem), polls (a banner above
+// chat with a vote for each choice) and drops (campaigns in progress, claimed by themselves) in
+// Kestrel. Twitch's own requests, as twitch.tv makes them (see Twitch/Community.swift).
+
+import SwiftUI
+import UserNotifications
+
+// MARK: - A channel's points and poll, while its chat runs
+
+@MainActor
+final class CommunityModel: ObservableObject {
+  let channel: Channel
+  @Published private(set) var points: ChannelPoints?
+  @Published private(set) var poll: ChannelPoll?
+  /// The drop being earned here (nil: none, or not known yet).
+  @Published private(set) var dropSession: DropSession?
+  /// A short word on what just happened (a redemption, a vote, a claim), shown for a moment.
+  @Published var notice: String?
+  @Published private(set) var busy = false
+
+  private var loop: Task<Void, Never>?
+  private var dismissedPoll: String?
+
+  init(channel: Channel) {
+    self.channel = channel
+  }
+
+  var signedIn: Bool { TwitchAuth.shared.session != nil }
+
+  func start() {
+    guard loop == nil, !channel.login.isEmpty else { return }
+    loop = Task { [weak self] in
+      var tick = 0
+      while !Task.isCancelled {
+        guard let self else { return }
+        // Points every minute (the bonus comes every fifteen or so), the poll every 15 s, the drop
+        // being earned every five minutes.
+        if tick % 4 == 0 { await self.refreshPoints() }
+        await self.refreshPoll()
+        if tick % 20 == 1 { await self.refreshDropSession() }
+        tick += 1
+        try? await Task.sleep(nanoseconds: 15_000_000_000)
+      }
+    }
+  }
+
+  func stop() {
+    loop?.cancel()
+    loop = nil
+  }
+
+  // MARK: Points
+
+  func refreshPoints() async {
+    guard let fresh = try? await TwitchAPI.shared.channelPoints(login: channel.login) else { return }
+    points = fresh
+    if let claim = fresh.claimID, signedIn, AppSettings.shared.autoClaimPoints { await claimBonus(claim) }
+  }
+
+  func claimBonus(_ claimID: String? = nil) async {
+    guard let points, let claim = claimID ?? points.claimID else { return }
+    do {
+      let balance = try await withIntegrity { headers in
+        try await TwitchAPI.shared.claimPointsBonus(channelID: points.channelID, claimID: claim, headers: headers)
+      }
+      let gained = balance.flatMap { new in points.balance.map { new - $0 } }
+      self.points?.claimID = nil
+      if let balance { self.points?.balance = balance }
+      ActivityLog.shared.add("Channel points: bonus claimed on \(channel.name)" + (gained.map { " (+\($0))" } ?? ""))
+    } catch {
+      ActivityLog.shared.add("Channel points: bonus on \(channel.name) not claimed (\(error.localizedDescription))")
+    }
+  }
+
+  func redeem(_ reward: ChannelReward, text: String?) async -> Bool {
+    guard let points else { return false }
+    busy = true
+    defer { busy = false }
+    do {
+      let balance = try await withIntegrity { headers in
+        try await TwitchAPI.shared.redeem(reward, channelID: points.channelID, text: text, headers: headers)
+      }
+      self.points?.balance = balance ?? points.balance.map { $0 - reward.cost }
+      notice = "Redeemed \(reward.title)"
+      Haptics.tap()
+      ActivityLog.shared.add("Channel points: redeemed \"\(reward.title)\" on \(channel.name) (\(reward.cost))")
+      await refreshPoints()
+      return true
+    } catch {
+      notice = error.localizedDescription
+      ActivityLog.shared.add("Channel points: \"\(reward.title)\" on \(channel.name) not redeemed (\(error.localizedDescription))")
+      return false
+    }
+  }
+
+  // MARK: Polls
+
+  func refreshPoll() async {
+    let fresh = try? await TwitchAPI.shared.poll(login: channel.login)
+    guard !Task.isCancelled else { return }
+    // An ended poll stays up for half a minute with its result, then goes.
+    if let fresh, !fresh.isActive, let ends = fresh.endsAt, Date().timeIntervalSince(ends) > 30 {
+      poll = nil
+    } else if let fresh, fresh.id == dismissedPoll {
+      poll = nil
+    } else {
+      poll = fresh
+    }
+  }
+
+  func dismissPoll() {
+    dismissedPoll = poll?.id
+    poll = nil
+  }
+
+  func vote(_ choice: ChannelPoll.Choice, extraVotes: Int = 0) async {
+    guard let poll else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      try await withIntegrity { headers in
+        try await TwitchAPI.shared.vote(in: poll, choice: choice.id, extraVotes: extraVotes, headers: headers)
+      }
+      self.poll?.myChoices.insert(choice.id)
+      Haptics.tap()
+      notice = extraVotes > 0 ? "Voted \(choice.title) (+\(extraVotes))" : "Voted \(choice.title)"
+      ActivityLog.shared.add("Poll on \(channel.name): voted \"\(choice.title)\"")
+      await refreshPoll()
+    } catch {
+      notice = error.localizedDescription
+      ActivityLog.shared.add("Poll on \(channel.name): vote not counted (\(error.localizedDescription))")
+    }
+  }
+
+  // MARK: Drops
+
+  func refreshDropSession() async {
+    guard signedIn, !channel.id.isEmpty else { return }
+    dropSession = try? await TwitchAPI.shared.dropSession(channelID: channel.id)
+  }
+
+  /// Runs a request with twitch.tv's integrity proof; once more with a fresh proof if it's turned down.
+  private func withIntegrity<T>(_ body: ([String: String]) async throws -> T) async throws -> T {
+    try await Community.withIntegrity(body)
+  }
+}
+
+extension Community {
+  /// Runs a request with twitch.tv's integrity proof; once more with a fresh one if it's refused.
+  @MainActor
+  static func withIntegrity<T>(_ body: ([String: String]) async throws -> T) async throws -> T {
+    let headers = (try? await TwitchIntegrity.shared.headers()) ?? [:]
+    do {
+      return try await body(headers)
+    } catch CommunityError.integrity {
+      let fresh = try await TwitchIntegrity.shared.headers(refresh: true)
+      return try await body(fresh)
+    }
+  }
+}
+
+// MARK: - The points button beside the message box
+
+struct PointsButton: View {
+  @ObservedObject var community: CommunityModel
+  @State private var showRewards = false
+
+  var body: some View {
+    if let points = community.points, points.enabled, community.signedIn, let balance = points.balance {
+      Button {
+        showRewards = true
+      } label: {
+        HStack(spacing: 4) {
+          Image(systemName: points.claimID != nil ? "gift.fill" : "circle.hexagongrid.fill")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundColor(points.claimID != nil ? .yellow : .accentTeal)
+          Text(Format.points(balance)).font(.caption.weight(.semibold).monospacedDigit())
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 36)
+        .background(Color.white.opacity(0.08), in: Capsule())
+        .foregroundColor(.white)
+      }
+      .buttonStyle(PressableStyle())
+      .accessibilityLabel("\(points.name): \(balance)")
+      .sheet(isPresented: $showRewards) { RewardsSheet(community: community) }
+    }
+  }
+}
+
+extension Format {
+  /// Points as Twitch shows them: 950, 12.3K, 1.2M.
+  static func points(_ value: Int) -> String {
+    switch value {
+    case ..<1000: return "\(value)"
+    case ..<1_000_000: return String(format: value < 100_000 ? "%.1fK" : "%.0fK", Double(value) / 1000)
+    default: return String(format: "%.1fM", Double(value) / 1_000_000)
+    }
+  }
+}
+
+struct RewardsSheet: View {
+  @ObservedObject var community: CommunityModel
+  @Environment(\.dismiss) private var dismiss
+  @State private var asking: ChannelReward?
+  @State private var text = ""
+
+  var body: some View {
+    NavigationStack {
+      List {
+        if let points = community.points {
+          Section {
+            HStack {
+              Label("\(points.balance ?? 0) \(points.name)", systemImage: "circle.hexagongrid.fill")
+                .font(.headline)
+              Spacer()
+              if points.claimID != nil {
+                Button("Claim bonus") { Task { await community.claimBonus() } }
+                  .buttonStyle(.borderedProminent)
+              }
+            }
+            if let drop = community.dropSession {
+              Label("Drop: \(drop.minutesWatched) of \(drop.minutesRequired) min (\(drop.gameName))", systemImage: "gift")
+                .font(.subheadline).foregroundColor(.secondary)
+            }
+          } footer: {
+            if AppSettings.shared.autoClaimPoints { Text("The bonus is claimed by itself while you watch.") }
+          }
+          Section("Rewards") {
+            if points.rewards.isEmpty {
+              Text("No rewards on this channel right now.").foregroundColor(.secondary)
+            }
+            ForEach(points.rewards) { reward in
+              rewardRow(reward, balance: points.balance ?? 0)
+            }
+          }
+        } else {
+          ProgressView().frame(maxWidth: .infinity)
+        }
+      }
+      .navigationTitle(community.channel.name)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+      .task { await community.refreshPoints() }
+      .alert(asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } })) {
+        TextField(asking?.prompt.isEmpty == false ? asking!.prompt : "Your message", text: $text)
+        Button("Redeem") {
+          if let reward = asking { Task { if await community.redeem(reward, text: text) { text = "" } } }
+          asking = nil
+        }
+        Button("Cancel", role: .cancel) { asking = nil }
+      } message: {
+        Text(asking.map { "\($0.cost) points" } ?? "")
+      }
+      .overlay(alignment: .bottom) {
+        if let notice = community.notice {
+          Text(notice).font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.ultraThinMaterial, in: Capsule())
+            .padding(.bottom, 20)
+            .transition(.opacity)
+            .task {
+              try? await Task.sleep(nanoseconds: 2_500_000_000)
+              community.notice = nil
+            }
+        }
+      }
+    }
+  }
+
+  private func rewardRow(_ reward: ChannelReward, balance: Int) -> some View {
+    let affordable = balance >= reward.cost
+    return Button {
+      if reward.needsText {
+        text = ""
+        asking = reward
+      } else {
+        Task { _ = await community.redeem(reward, text: nil) }
+      }
+    } label: {
+      HStack(spacing: 12) {
+        RemoteImage(url: reward.imageURL.flatMap(URL.init(string:)), contentMode: .fit)
+          .frame(width: 36, height: 36)
+          .padding(6)
+          .background(Color(hex: reward.color) ?? .accentTeal.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
+        VStack(alignment: .leading, spacing: 2) {
+          Text(reward.title).font(.body.weight(.semibold)).foregroundColor(.primary)
+          if !reward.prompt.isEmpty {
+            Text(reward.prompt).font(.caption).foregroundColor(.secondary).lineLimit(2)
+          }
+          if !reward.available {
+            Text(reward.paused ? "Paused" : !reward.inStock ? "Out of stock" : "On cooldown").font(.caption2).foregroundColor(.orange)
+          }
+        }
+        Spacer()
+        Text(Format.points(reward.cost)).font(.subheadline.weight(.semibold).monospacedDigit())
+          .foregroundColor(affordable ? .accentTeal : .secondary)
+      }
+    }
+    .disabled(!affordable || !reward.available || community.busy)
+  }
+}
+
+extension Color {
+  /// A colour from "#RRGGBB".
+  init?(hex: String?) {
+    guard var hex, hex.hasPrefix("#") else { return nil }
+    hex.removeFirst()
+    guard hex.count == 6, let value = UInt32(hex, radix: 16) else { return nil }
+    self.init(red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
+  }
+}
+
+// MARK: - The poll above chat
+
+struct PollBanner: View {
+  @ObservedObject var community: CommunityModel
+  @State private var expanded = true
+
+  var body: some View {
+    if let poll = community.poll {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 6) {
+          Image(systemName: "chart.bar.fill").foregroundColor(.accentTeal)
+          Text(poll.title).font(.subheadline.weight(.semibold)).lineLimit(expanded ? 3 : 1)
+          Spacer(minLength: 4)
+          if let ends = poll.endsAt, poll.isActive {
+            Text(ends, style: .timer).font(.caption.monospacedDigit()).foregroundColor(.secondary)
+          } else if !poll.isActive {
+            Text("Ended").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+          }
+          Button {
+            withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+          } label: {
+            Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption.weight(.bold))
+          }
+          Button { community.dismissPoll() } label: { Image(systemName: "xmark").font(.caption.weight(.bold)) }
+        }
+        if expanded {
+          ForEach(poll.choices) { choice in choiceRow(choice, poll: poll) }
+          if poll.isActive, !community.signedIn {
+            Text("Sign in to vote").font(.caption).foregroundColor(.secondary)
+          } else if poll.isActive, let cost = poll.pointsPerExtraVote, !poll.myChoices.isEmpty {
+            Text("Hold a choice to add a vote for \(cost) points").font(.caption2).foregroundColor(.secondary)
+          }
+        }
+      }
+      .padding(10)
+      .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .padding(.horizontal, 8)
+      .padding(.top, 6)
+      .foregroundColor(.white)
+      .transition(.move(edge: .top).combined(with: .opacity))
+    }
+  }
+
+  private func choiceRow(_ choice: ChannelPoll.Choice, poll: ChannelPoll) -> some View {
+    let share = poll.totalVotes > 0 ? Double(choice.votes) / Double(poll.totalVotes) : 0
+    let mine = poll.myChoices.contains(choice.id)
+    let canVote = poll.isActive && community.signedIn && !community.busy && (poll.myChoices.isEmpty || poll.pointsPerExtraVote != nil)
+    return Button {
+      guard poll.myChoices.isEmpty else { return }
+      Task { await community.vote(choice) }
+    } label: {
+      ZStack(alignment: .leading) {
+        GeometryReader { proxy in
+          RoundedRectangle(cornerRadius: 8)
+            .fill(mine ? Color.accentTeal.opacity(0.45) : Color.white.opacity(0.14))
+            .frame(width: max(6, proxy.size.width * share))
+        }
+        HStack {
+          if mine { Image(systemName: "checkmark.circle.fill").font(.caption) }
+          Text(choice.title).font(.footnote.weight(.semibold)).lineLimit(1)
+          Spacer()
+          Text("\(Int((share * 100).rounded()))%").font(.caption.monospacedDigit())
+        }
+        .padding(.horizontal, 8)
+      }
+      .frame(height: 30)
+      .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+    }
+    .buttonStyle(.plain)
+    .disabled(!canVote)
+    .simultaneousGesture(
+      LongPressGesture(minimumDuration: 0.4).onEnded { _ in
+        guard poll.isActive, poll.pointsPerExtraVote != nil, !poll.myChoices.isEmpty else { return }
+        Task { await community.vote(choice, extraVotes: 1) }
+      })
+  }
+}
+
+// MARK: - Drops
+
+@MainActor
+final class DropsWatcher: ObservableObject {
+  static let shared = DropsWatcher()
+  @Published private(set) var campaigns: [DropCampaign] = []
+  @Published private(set) var loading = false
+  @Published private(set) var lastChecked: Date?
+  @Published var notice: String?
+
+  /// Looks at the campaigns now and then while Kestrel's open (every ten minutes at most) and claims
+  /// what's earned when that's on.
+  func appBecameActive() {
+    guard TwitchAuth.shared.session != nil else { return }
+    if let lastChecked, Date().timeIntervalSince(lastChecked) < 600 { return }
+    Task { await refresh(claim: AppSettings.shared.autoClaimDrops) }
+    scheduleNext()
+  }
+
+  private var next: Task<Void, Never>?
+  private func scheduleNext() {
+    next?.cancel()
+    next = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 15 * 60 * 1_000_000_000)
+      guard let self, !Task.isCancelled, UIApplication.shared.applicationState != .background else { return }
+      await self.refresh(claim: AppSettings.shared.autoClaimDrops)
+      self.scheduleNext()
+    }
+  }
+
+  func refresh(claim: Bool) async {
+    guard TwitchAuth.shared.session != nil else { return }
+    loading = true
+    defer { loading = false }
+    guard let fresh = try? await TwitchAPI.shared.dropCampaigns() else { return }
+    campaigns = fresh
+    lastChecked = Date()
+    guard claim else { return }
+    for drop in fresh.flatMap(\.drops) where drop.claimable { await self.claim(drop, quietly: false) }
+  }
+
+  @discardableResult
+  func claim(_ drop: DropCampaign.TimedDrop, quietly: Bool = true) async -> Bool {
+    guard let instance = drop.instanceID else { return false }
+    do {
+      try await Community.withIntegrity { headers in try await TwitchAPI.shared.claimDrop(instanceID: instance, headers: headers) }
+      ActivityLog.shared.add("Drops: claimed \(drop.reward)")
+      notice = "Claimed \(drop.reward)"
+      markClaimed(drop.id)
+      if !quietly || UIApplication.shared.applicationState != .active {
+        let content = UNMutableNotificationContent()
+        content.title = "Drop claimed"
+        content.body = drop.reward
+        content.threadIdentifier = "drops"
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "drop-\(drop.id)", content: content, trigger: nil))
+      }
+      return true
+    } catch {
+      ActivityLog.shared.add("Drops: \(drop.reward) not claimed (\(error.localizedDescription))")
+      notice = error.localizedDescription
+      return false
+    }
+  }
+
+  private func markClaimed(_ id: String) {
+    for c in campaigns.indices {
+      for d in campaigns[c].drops.indices where campaigns[c].drops[d].id == id { campaigns[c].drops[d].claimed = true }
+    }
+  }
+}
+
+struct DropsView: View {
+  @ObservedObject private var watcher = DropsWatcher.shared
+  @ObservedObject private var settings = AppSettings.shared
+  @ObservedObject private var account = TwitchAccount.shared
+
+  var body: some View {
+    List {
+      Section {
+        Toggle("Claim drops by themselves", isOn: $settings.autoClaimDrops)
+        Toggle("Claim the channel points bonus", isOn: $settings.autoClaimPoints)
+      } footer: {
+        Text(
+          "Drops are earned by watching a channel taking part in a campaign while signed in, as on twitch.tv: Kestrel plays the stream with your account, which is what counts. They're checked every 15 minutes while Kestrel's open, and claimed as soon as they're earned. Channel points and the bonus chest show beside the chat box."
+        )
+      }
+      if account.session == nil {
+        Section { Text("Sign in with Twitch to see your drops.").foregroundColor(.secondary) }
+      } else if watcher.campaigns.isEmpty {
+        Section {
+          if watcher.loading {
+            ProgressView().frame(maxWidth: .infinity)
+          } else {
+            Text("No drop campaigns in progress. Watch a channel with drops enabled (the stream's title or tags usually say so) and they'll show here.")
+              .foregroundColor(.secondary)
+          }
+        }
+      }
+      ForEach(watcher.campaigns) { campaign in
+        Section {
+          ForEach(campaign.drops) { drop in dropRow(drop) }
+        } header: {
+          HStack(spacing: 8) {
+            RemoteImage(url: campaign.imageURL.flatMap(URL.init(string:))).frame(width: 24, height: 32).clipShape(RoundedRectangle(cornerRadius: 3))
+            VStack(alignment: .leading, spacing: 1) {
+              Text(campaign.name).font(.subheadline.weight(.semibold)).textCase(nil)
+              Text(campaign.game + (campaign.endsAt.map { " · ends \(Format.relative($0))" } ?? "")).font(.caption2).textCase(nil)
+            }
+          }
+        }
+      }
+      Section { MiniPlayerSpacer() }
+    }
+    .navigationTitle("Drops")
+    .refreshable { await watcher.refresh(claim: settings.autoClaimDrops) }
+    .task { await watcher.refresh(claim: settings.autoClaimDrops) }
+  }
+
+  private func dropRow(_ drop: DropCampaign.TimedDrop) -> some View {
+    HStack(spacing: 12) {
+      RemoteImage(url: drop.rewardImageURL.flatMap(URL.init(string:)), contentMode: .fit).frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: 6))
+      VStack(alignment: .leading, spacing: 4) {
+        Text(drop.reward).font(.subheadline.weight(.semibold))
+        if drop.claimed {
+          Label("Claimed", systemImage: "checkmark.circle.fill").font(.caption).foregroundColor(.green)
+        } else {
+          ProgressView(value: drop.progress).tint(.accentTeal)
+          Text("\(drop.minutesWatched) of \(drop.minutesRequired) min watched").font(.caption2).foregroundColor(.secondary)
+        }
+      }
+      if drop.claimable {
+        Button("Claim") { Task { await watcher.claim(drop) } }
+          .buttonStyle(.borderedProminent)
+      }
+    }
+  }
+}

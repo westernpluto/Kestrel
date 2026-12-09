@@ -111,6 +111,8 @@ final class ChatController: ObservableObject {
     ActivityLog.shared.add("Chat (\(channel.name)): 7TV emotes changed live (\(added.count) added, \(removed.count) removed)")
   }
   private(set) var badges: [String: Badge] = [:]
+  /// The channel's points (balance, bonus, rewards) and its poll, while chat runs.
+  private(set) lazy var community = CommunityModel(channel: channel)
   /// Emotes you can use here, for the picker (Recent first).
   @Published private(set) var emoteSections: [EmoteSection] = []
   /// The emote lists have been asked for (whatever came): the picker stops saying it's loading.
@@ -254,6 +256,7 @@ final class ChatController: ObservableObject {
     loadTwitchEmotes()
     connect()
     startSevenTV()
+    community.start()
   }
 
   /// For the emote lists and recent messages: one for every chat, so its connections to 7TV,
@@ -522,6 +525,7 @@ final class ChatController: ObservableObject {
 
   func stop() {
     running = false
+    community.stop()
     keepAliveTask?.cancel()
     keepAliveTask = nil
     socket?.cancel(with: .goingAway, reason: nil)
@@ -1753,7 +1757,11 @@ struct ChatPanel: View {
             Color.black
           }
         )
-        statusPill
+        VStack(spacing: 0) {
+          statusPill
+          if !chat.isReplay { PollBanner(community: chat.community) }
+        }
+        .animation(.easeInOut(duration: 0.25), value: chat.community.poll?.id)
       }
       Divider().overlay(Color.white.opacity(0.08))
       if !suggestions.isEmpty {
@@ -2013,6 +2021,7 @@ struct ChatPanel: View {
         }
         // Bottom-aligned: as the box grows with longer messages, its buttons stay by the last line.
         HStack(alignment: .bottom, spacing: 8) {
+          PointsButton(community: chat.community)
           EmoteTextField(
             text: $draft, isFocused: $focused,
             placeholder: !chat.canSend ? "Joining chat…" : chat.emoteOnly ? "Emotes only" : "Send a message",
