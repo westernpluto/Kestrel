@@ -100,9 +100,17 @@ enum MasterPlaylistFetch {
   ) {
     let key = Warm.key(login, codecs, lowLatency, proxies, checkAccountFirst, playerType)
     Warm.start(key) {
-      try? await fetchNow(
+      let result = try? await fetchNow(
         login: login, codecs: codecs, lowLatency: lowLatency, proxies: proxies, checkAccountFirst: checkAccountFirst, playerType: playerType,
         http: http, tokens: tokens, log: ActivityLog())
+      // The best quality's playlist asked for too, not for itself (the start asks again, fresh) but
+      // for the connection to the playlist server, opened now rather than after the tap.
+      if let result, let first = HLSMaster.parse(result.text, base: result.url).variants.first(where: { !$0.isAudioOnly }),
+        let url = URL(string: first.uri)
+      {
+        Task { _ = try? await http.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)) }
+      }
+      return result
     }
   }
 

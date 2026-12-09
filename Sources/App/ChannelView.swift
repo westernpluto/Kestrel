@@ -22,6 +22,8 @@ final class ChannelModel: ObservableObject {
     do {
       page = try await TwitchAPI.shared.channelPage(login: login)
       error = page == nil ? "Channel not found." : nil
+      // Live: its stream warmed while the page is read (playing it is the likely next step).
+      if page?.stream != nil { KestrelController.warm(login) }
     } catch where error.isCancellation {
     } catch {
       self.error = error.localizedDescription

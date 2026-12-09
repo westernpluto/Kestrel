@@ -230,6 +230,8 @@ enum StreamMenu {
   static func make(_ stream: LiveStream) -> UIMenu {
     let app = AppModel.shared
     let channel = stream.channel
+    // (Held for its menu: "Watch" is the likely pick, so the stream's warmed meanwhile.)
+    KestrelController.warm(channel.login)
     let items: [UIMenuElement] = [
       UIAction(title: "Watch", image: UIImage(systemName: "play.fill")) { _ in
         Task { @MainActor in app.playing = .live(channel) }
