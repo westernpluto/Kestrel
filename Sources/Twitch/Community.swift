@@ -118,6 +118,71 @@ struct ChannelPoll: Equatable, Sendable {
     """
 }
 
+// MARK: - Predictions
+
+struct ChannelPrediction: Equatable, Sendable {
+  struct Outcome: Identifiable, Equatable, Sendable {
+    var id: String
+    var title: String
+    var users: Int
+    var points: Int
+    /// "BLUE" or "PINK" (Twitch's two colours; more outcomes are all blue).
+    var color: String
+  }
+  var id: String
+  var title: String
+  /// "ACTIVE" while points can go in; "LOCKED" once the window's closed, until it's settled.
+  var status: String
+  var locksAt: Date?
+  var outcomes: [Outcome]
+  /// What this account put in, and on which outcome.
+  var myOutcome: String?
+  var myPoints: Int
+
+  var isOpen: Bool { status == "ACTIVE" }
+  var totalPoints: Int { outcomes.reduce(0) { $0 + $1.points } }
+
+  /// What each point put on `outcome` would come back as, if it wins (1:2.5 shown as 2.5).
+  func ratio(_ outcome: Outcome) -> Double? {
+    guard outcome.points > 0 else { return nil }
+    return Double(totalPoints) / Double(outcome.points)
+  }
+
+  /// Reads the prediction query's answer (its `data`): the open one, else the locked one.
+  static func parse(_ data: JSONValue) -> ChannelPrediction? {
+    let channel = data["channel"]
+    let event = channel["activePredictionEvents"][0].isNull ? channel["lockedPredictionEvents"][0] : channel["activePredictionEvents"][0]
+    guard let id = event["id"].string else { return nil }
+    let outcomes = event["outcomes"].array.compactMap { o -> Outcome? in
+      guard let id = o["id"].string else { return nil }
+      return Outcome(id: id, title: o["title"].string ?? "", users: o["totalUsers"].int ?? 0, points: o["totalPoints"].int ?? 0, color: o["color"].string ?? "BLUE")
+    }
+    let created = event["createdAt"].string.flatMap(Community.date)
+    let window = event["predictionWindowSeconds"].int
+    let mine = event["self"]["prediction"]
+    return ChannelPrediction(
+      id: id, title: event["title"].string ?? "Prediction", status: event["status"].string ?? "ACTIVE",
+      locksAt: created.flatMap { start in window.map { start.addingTimeInterval(Double($0)) } }, outcomes: outcomes,
+      myOutcome: mine["outcome"]["id"].string, myPoints: mine["points"].int ?? 0)
+  }
+
+  private static let fields = """
+    id title status predictionWindowSeconds createdAt
+    outcomes { id title totalUsers totalPoints color }
+    self { prediction { points outcome { id } } }
+    """
+
+  static let query = """
+    query ChannelPrediction($channelLogin: String!) {
+      channel(name: $channelLogin) {
+        id
+        activePredictionEvents { \(fields) }
+        lockedPredictionEvents { \(fields) }
+      }
+    }
+    """
+}
+
 // MARK: - Drops
 
 struct DropCampaign: Identifiable, Equatable, Sendable {
@@ -196,6 +261,7 @@ enum Community {
   static let inventoryHash = "8337eb8541b314040b0edde0c09c5c7a2783ba1960aa9edfbf3bac16d0fec404"
   static let dropSessionHash = "4d06b702d25d652afb9ef835d2a550031f1cf762b193523a92166f40ea3d142b"
   static let claimDropHash = "a455deea71bdc9015b78eb49f4acfbce8baa7ccbedd28e549bb025bd0f751930"
+  static let predictHash = "b44682ecc88358817009f20e69d75081b1e58825bb40aa53d5dbadcc17c881d8"
 
   static func persisted(_ name: String, _ hash: String, _ variables: [String: Any]) -> [String: Any] {
     ["operationName": name, "variables": variables, "extensions": ["persistedQuery": ["version": 1, "sha256Hash": hash] as [String: Any]]]
@@ -235,6 +301,9 @@ extension Community {
     case "TOO_MANY_VOTES", "ALREADY_VOTED": return "Already voted"
     case "POLL_NOT_ACTIVE", "POLL_ENDED": return "The poll has ended"
     case "DROP_INSTANCE_ALREADY_CLAIMED": return "Already claimed"
+    case "EVENT_NOT_ACTIVE", "EVENT_LOCKED": return "Predictions are closed"
+    case "MAX_POINTS_PER_EVENT", "MAX_POINTS_EXCEEDED": return "That's more than allowed for one prediction"
+    case "DUPLICATE_TRANSACTION": return "Already placed"
     default: return code.lowercased().replacingOccurrences(of: "_", with: " ").capitalized
     }
   }
@@ -305,6 +374,22 @@ extension TwitchAPI {
         "variables": ["input": input],
       ], headers: headers)
     if let code = Community.errorCode(data["voteInPoll"]) { throw CommunityError.refused(code) }
+  }
+
+  // Predictions
+
+  func prediction(login: String) async throws -> ChannelPrediction? {
+    ChannelPrediction.parse(
+      try await query(ChannelPrediction.query, variables: ["channelLogin": login.lowercased()], authenticated: TwitchAuth.shared.session != nil))
+  }
+
+  func predict(_ prediction: ChannelPrediction, outcome: String, points: Int, headers: [String: String]) async throws {
+    let data = try await mutate(
+      Community.persisted(
+        "MakePrediction", Community.predictHash,
+        ["input": ["eventID": prediction.id, "outcomeID": outcome, "points": points, "transactionID": Community.transactionID()]]),
+      headers: headers)
+    if let code = Community.errorCode(data["makePrediction"]) { throw CommunityError.refused(code) }
   }
 
   // Drops

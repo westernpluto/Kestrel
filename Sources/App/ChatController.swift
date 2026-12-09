@@ -1759,9 +1759,13 @@ struct ChatPanel: View {
         )
         VStack(spacing: 0) {
           statusPill
-          if !chat.isReplay { PollBanner(community: chat.community) }
+          if !chat.isReplay {
+            PollBanner(community: chat.community)
+            PredictionBanner(community: chat.community)
+          }
         }
         .animation(.easeInOut(duration: 0.25), value: chat.community.poll?.id)
+        .animation(.easeInOut(duration: 0.25), value: chat.community.prediction?.id)
       }
       Divider().overlay(Color.white.opacity(0.08))
       if !suggestions.isEmpty {

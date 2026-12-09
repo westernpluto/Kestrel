@@ -1653,6 +1653,23 @@ func testCommunity() {
   check(campaigns.count == 1 && campaigns.first?.game == "Rust" && campaigns.first?.drops.count == 2, "drops: the campaign")
   check(campaigns.first?.drops.first?.claimable == true && campaigns.first?.drops.last?.claimable == false, "drops: which can be claimed")
   check(campaigns.first?.drops.last?.progress == 0.25, "drops: progress")
+  let predictionData = JSONValue([
+    "channel": ["id": "1", "activePredictionEvents": [[
+      "id": "e1", "title": "Win?", "status": "ACTIVE", "predictionWindowSeconds": 120, "createdAt": "2026-01-01T00:00:00Z",
+      "outcomes": [["id": "y", "title": "Yes", "totalUsers": 10, "totalPoints": 3000, "color": "BLUE"],
+                   ["id": "n", "title": "No", "totalUsers": 4, "totalPoints": 1000, "color": "PINK"]],
+      "self": ["prediction": ["points": 250, "outcome": ["id": "n"]]],
+    ]], "lockedPredictionEvents": []],
+  ] as [String: Any])
+  let prediction = ChannelPrediction.parse(predictionData)
+  check(prediction?.isOpen == true && prediction?.totalPoints == 4000, "prediction: open, points")
+  check(prediction?.myOutcome == "n" && prediction?.myPoints == 250, "prediction: my bet")
+  check(prediction.flatMap { $0.ratio($0.outcomes[1]) } == 4.0, "prediction: No pays 1:4")
+  check(prediction?.locksAt == Community.date("2026-01-01T00:02:00Z"), "prediction: locks after its window")
+  let locked = JSONValue(["channel": ["activePredictionEvents": [], "lockedPredictionEvents": [["id": "e2", "status": "LOCKED", "outcomes": []]]]] as [String: Any])
+  check(ChannelPrediction.parse(locked)?.isOpen == false, "prediction: the locked one when none is open")
+  check(ChannelPrediction.parse(JSONValue(["channel": ["activePredictionEvents": [], "lockedPredictionEvents": []]] as [String: Any])) == nil, "prediction: none")
+  check(ChannelPrediction.query.contains("lockedPredictionEvents { id title"), "prediction: the query's fields")
   check(Community.describe("NOT_ENOUGH_POINTS") == "Not enough points", "refusals in words")
   check(Community.transactionID().count == 32, "transaction IDs")
 }

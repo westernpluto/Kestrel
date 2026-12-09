@@ -12,6 +12,7 @@ final class CommunityModel: ObservableObject {
   let channel: Channel
   @Published private(set) var points: ChannelPoints?
   @Published private(set) var poll: ChannelPoll?
+  @Published private(set) var prediction: ChannelPrediction?
   /// The drop being earned here (nil: none, or not known yet).
   @Published private(set) var dropSession: DropSession?
   /// A short word on what just happened (a redemption, a vote, a claim), shown for a moment.
@@ -37,6 +38,7 @@ final class CommunityModel: ObservableObject {
         // being earned every five minutes.
         if tick % 4 == 0 { await self.refreshPoints() }
         await self.refreshPoll()
+        await self.refreshPrediction()
         if tick % 20 == 1 { await self.refreshDropSession() }
         tick += 1
         try? await Task.sleep(nanoseconds: 15_000_000_000)
@@ -129,6 +131,42 @@ final class CommunityModel: ObservableObject {
     } catch {
       notice = error.localizedDescription
       ActivityLog.shared.add("Poll on \(channel.name): vote not counted (\(error.localizedDescription))")
+    }
+  }
+
+  // MARK: Predictions
+
+  private var dismissedPrediction: String?
+
+  func refreshPrediction() async {
+    let fresh = try? await TwitchAPI.shared.prediction(login: channel.login)
+    guard !Task.isCancelled else { return }
+    prediction = fresh?.id == dismissedPrediction ? nil : fresh
+  }
+
+  func dismissPrediction() {
+    dismissedPrediction = prediction?.id
+    prediction = nil
+  }
+
+  func predict(_ outcome: ChannelPrediction.Outcome, points amount: Int) async {
+    guard let prediction else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      try await withIntegrity { headers in
+        try await TwitchAPI.shared.predict(prediction, outcome: outcome.id, points: amount, headers: headers)
+      }
+      self.prediction?.myOutcome = outcome.id
+      self.prediction?.myPoints += amount
+      self.points?.balance = self.points?.balance.map { $0 - amount }
+      Haptics.tap()
+      notice = "\(Format.points(amount)) on \(outcome.title)"
+      ActivityLog.shared.add("Prediction on \(channel.name): \(amount) points on \"\(outcome.title)\"")
+      await refreshPrediction()
+    } catch {
+      notice = error.localizedDescription
+      ActivityLog.shared.add("Prediction on \(channel.name): not placed (\(error.localizedDescription))")
     }
   }
 
@@ -386,6 +424,103 @@ struct PollBanner: View {
         guard poll.isActive, poll.pointsPerExtraVote != nil, !poll.myChoices.isEmpty else { return }
         Task { await community.vote(choice, extraVotes: 1) }
       })
+  }
+}
+
+// MARK: - The prediction above chat
+
+struct PredictionBanner: View {
+  @ObservedObject var community: CommunityModel
+  @State private var expanded = true
+  @State private var choosing: ChannelPrediction.Outcome?
+
+  var body: some View {
+    if let prediction = community.prediction {
+      VStack(alignment: .leading, spacing: 8) {
+        HStack(spacing: 6) {
+          Image(systemName: "sparkles").foregroundColor(.yellow)
+          Text(prediction.title).font(.subheadline.weight(.semibold)).lineLimit(expanded ? 3 : 1)
+          Spacer(minLength: 4)
+          if prediction.isOpen, let locks = prediction.locksAt, locks > Date() {
+            Text(locks, style: .timer).font(.caption.monospacedDigit()).foregroundColor(.secondary)
+          } else if !prediction.isOpen {
+            Text("Closed").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+          }
+          Button {
+            withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
+          } label: {
+            Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption.weight(.bold))
+          }
+          Button { community.dismissPrediction() } label: { Image(systemName: "xmark").font(.caption.weight(.bold)) }
+        }
+        if expanded {
+          HStack(spacing: 6) {
+            ForEach(prediction.outcomes) { outcome in outcomeButton(outcome, prediction: prediction) }
+          }
+          if prediction.myPoints > 0, let mine = prediction.outcomes.first(where: { $0.id == prediction.myOutcome }) {
+            Text("You put \(Format.points(prediction.myPoints)) on \(mine.title)").font(.caption).foregroundColor(.secondary)
+          } else if prediction.isOpen, !community.signedIn {
+            Text("Sign in to predict").font(.caption).foregroundColor(.secondary)
+          }
+        }
+      }
+      .padding(10)
+      .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+      .padding(.horizontal, 8)
+      .padding(.top, 6)
+      .foregroundColor(.white)
+      .transition(.move(edge: .top).combined(with: .opacity))
+      .confirmationDialog(
+        choosing.map { "Points on \($0.title)" } ?? "", isPresented: Binding(get: { choosing != nil }, set: { if !$0 { choosing = nil } }),
+        titleVisibility: .visible
+      ) {
+        ForEach(amounts, id: \.self) { amount in
+          Button(Format.points(amount) + (amount == balance ? " (all in)" : "")) {
+            if let outcome = choosing { Task { await community.predict(outcome, points: amount) } }
+            choosing = nil
+          }
+        }
+        Button("Cancel", role: .cancel) { choosing = nil }
+      } message: {
+        Text("You have \(Format.points(balance)) points")
+      }
+    }
+  }
+
+  private var balance: Int { community.points?.balance ?? 0 }
+
+  /// Amounts to offer: a few round ones and shares of the balance, no more than it holds (Twitch
+  /// takes at most 250,000 on one prediction).
+  private var amounts: [Int] {
+    let cap = min(balance, 250_000)
+    let picks = [10, 100, 500, 1000, 5000, cap / 4, cap / 2, cap]
+    return Array(Set(picks.filter { $0 > 0 && $0 <= cap })).sorted()
+  }
+
+  private func outcomeButton(_ outcome: ChannelPrediction.Outcome, prediction: ChannelPrediction) -> some View {
+    let tint: Color = outcome.color == "PINK" ? Color(red: 0.96, green: 0.27, blue: 0.62) : Color(red: 0.24, green: 0.52, blue: 1)
+    let share = prediction.totalPoints > 0 ? Double(outcome.points) / Double(prediction.totalPoints) : 0
+    // (Points can only go on the outcome already picked, once one is.)
+    let canPick = prediction.isOpen && community.signedIn && !community.busy && balance > 0
+      && (prediction.myOutcome == nil || prediction.myOutcome == outcome.id)
+    return Button {
+      choosing = outcome
+    } label: {
+      VStack(alignment: .leading, spacing: 3) {
+        HStack(spacing: 4) {
+          if prediction.myOutcome == outcome.id { Image(systemName: "checkmark.circle.fill").font(.caption2) }
+          Text(outcome.title).font(.footnote.weight(.semibold)).lineLimit(1)
+        }
+        Text("\(Int((share * 100).rounded()))%  ·  " + (prediction.ratio(outcome).map { String(format: "1:%.2f", $0) } ?? "1:—"))
+          .font(.caption2.monospacedDigit())
+        Text("\(Format.points(outcome.points)) · \(outcome.users) people").font(.caption2).foregroundColor(.white.opacity(0.75))
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(8)
+      .background(tint.opacity(prediction.myOutcome == outcome.id ? 0.55 : 0.3), in: RoundedRectangle(cornerRadius: 8))
+    }
+    .buttonStyle(.plain)
+    .disabled(!canPick)
   }
 }
 
