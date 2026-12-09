@@ -688,6 +688,7 @@ struct PlayerControls: View {
             interacted(4)
             model.seek(to: time)
           }
+          .equatable()
         }
         button(
           landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
@@ -1091,16 +1092,26 @@ struct SeekTrackShape: Shape {
 }
 
 /// A broadcast's chapters (where its category or title changed) as a menu: pick one to go there.
-struct ChaptersMenu: View {
+/// Drawn again only when the chapters or the one playing change: given the playback position, it
+/// was drawn again twice a second, and the open menu's items with it (their text flashed).
+struct ChaptersMenu: View, Equatable {
   var chapters: [BroadcastChapter]
-  /// Where playback is (seconds in), to tick the chapter playing.
-  var position: Double
+  /// The chapter playing, to tick.
+  var playing: BroadcastChapter?
   /// Seconds in, as shown (on the stream's clock for a recording).
   var timeLabel: (Double) -> String = { Format.duration(Int($0)) }
   var seek: (Double) -> Void
 
+  init(chapters: [BroadcastChapter], position: Double, timeLabel: @escaping (Double) -> String = { Format.duration(Int($0)) }, seek: @escaping (Double) -> Void) {
+    self.chapters = chapters
+    playing = BroadcastChapter.at(position, in: chapters)
+    self.timeLabel = timeLabel
+    self.seek = seek
+  }
+
+  static func == (a: ChaptersMenu, b: ChaptersMenu) -> Bool { a.chapters == b.chapters && a.playing == b.playing }
+
   var body: some View {
-    let playing = BroadcastChapter.at(position, in: chapters)
     Menu {
       ForEach(Array(chapters.enumerated()), id: \.offset) { _, chapter in
         Button {

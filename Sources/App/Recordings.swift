@@ -904,6 +904,7 @@ struct RecordingPlayerScreen: View {
             playback.seek(to: time)
             scheduleHide()
           }
+          .equatable()
         }
         Button {
           withAnimation(.easeInOut(duration: 0.25)) { fill.toggle() }
