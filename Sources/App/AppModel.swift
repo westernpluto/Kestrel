@@ -135,6 +135,8 @@ final class AppSettings: ObservableObject {
   @Published var autoClaimPoints: Bool { didSet { defaults.set(autoClaimPoints, forKey: "autoClaimPoints") } }
   /// Drops claimed by themselves once earned (on unless turned off).
   @Published var autoClaimDrops: Bool { didSet { defaults.set(autoClaimDrops, forKey: "autoClaimDrops") } }
+  /// Drops farmed in the background, without a stream open (off unless turned on).
+  @Published var farmDrops: Bool { didSet { defaults.set(farmDrops, forKey: "farmDrops") } }
   /// Live streams play in Kestrel's own low-latency player (the default) instead of Apple's.
   @Published var kestrelPlayer: Bool { didSet { defaults.set(kestrelPlayer, forKey: "kestrelPlayer") } }
   /// Kestrel's player: the audio compressor (see AudioOutput).
@@ -186,6 +188,7 @@ final class AppSettings: ObservableObject {
     pipControls = defaults.bool(forKey: "pipControls")
     autoClaimPoints = defaults.object(forKey: "autoClaimPoints") as? Bool ?? true
     autoClaimDrops = defaults.object(forKey: "autoClaimDrops") as? Bool ?? true
+    farmDrops = defaults.bool(forKey: "farmDrops")
     kestrelPlayer = defaults.bool(forKey: "kestrelPlayer")
     audioCompressor = defaults.bool(forKey: AudioOutput.compressorKey)
     proxyHost = defaults.string(forKey: "proxyHost") ?? ""

@@ -35,6 +35,7 @@ struct KestrelApp: App {
         LiveNotifier.shared.appBecameActive()
         AutoRecorder.shared.appBecameActive()
         DropsWatcher.shared.appBecameActive()
+        if settings.farmDrops { DropFarmer.shared.start() }
       case .background:
         LiveNotifier.shared.appEnteredBackground()
         AutoRecorder.shared.appEnteredBackground()

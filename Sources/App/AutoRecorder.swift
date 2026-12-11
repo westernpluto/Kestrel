@@ -135,7 +135,7 @@ final class AutoRecorder: ObservableObject {
   /// Whether Kestrel keeps itself running in the background right now: for scheduled channels
   /// and recordings being made, or for go-live alerts (Keep checking in the background).
   private var wantsKeepAlive: Bool {
-    (runInBackground && (!rules.isEmpty || RecordingStore.shared.hasActive)) || LiveNotifier.shared.keepsRunning
+    (runInBackground && (!rules.isEmpty || RecordingStore.shared.hasActive || DropFarmer.shared.farming)) || LiveNotifier.shared.keepsRunning
   }
 
   /// Starts or stops running in the background, as needed (only matters in the background).

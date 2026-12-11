@@ -235,6 +235,71 @@ struct DropCampaign: Identifiable, Equatable, Sendable {
   }
 }
 
+/// An active campaign from Twitch's drops dashboard (every campaign running, started or not).
+struct DropDashboardCampaign: Identifiable, Equatable, Sendable {
+  var id: String
+  var name: String
+  var game: String
+  var gameSlug: String?
+  var endsAt: Date?
+  /// The game account it needs is linked (false: its drops can't be earned yet).
+  var accountConnected: Bool
+
+  static func parse(_ data: JSONValue) -> [DropDashboardCampaign] {
+    data["currentUser"]["dropCampaigns"].array.compactMap { c in
+      guard let id = c["id"].string, (c["status"].string ?? "ACTIVE") == "ACTIVE" else { return nil }
+      return DropDashboardCampaign(
+        id: id, name: c["name"].string ?? "", game: c["game"]["displayName"].string ?? c["game"]["name"].string ?? "",
+        gameSlug: c["game"]["slug"].string, endsAt: c["endAt"].string.flatMap(Community.date),
+        accountConnected: c["self"]["isAccountConnected"].bool ?? true)
+    }
+  }
+}
+
+/// Where a campaign's drops can be earned: only on these channels (`allowed`, logins), or on any
+/// channel streaming its game with drops on.
+struct DropCampaignChannels: Equatable, Sendable {
+  var game: String
+  var allowed: [String]
+
+  static func parse(_ data: JSONValue) -> DropCampaignChannels? {
+    let campaign = data["user"]["dropCampaign"]
+    guard !campaign.isNull else { return nil }
+    let allow = campaign["allow"]
+    let channels = (allow["isEnabled"].bool ?? true) ? allow["channels"].array.compactMap { $0["name"].string ?? $0["login"].string } : []
+    return DropCampaignChannels(game: campaign["game"]["displayName"].string ?? campaign["game"]["name"].string ?? "", allowed: channels.map { $0.lowercased() })
+  }
+}
+
+/// Which campaign to farm next: one with a drop still to earn (or not started at all), whose game
+/// account is linked if it needs one, ending soonest first (so nothing runs out while another's
+/// farmed). Campaigns skipped for now (no live channel, no progress) are passed over.
+enum DropFarmPlan {
+  struct Target: Equatable, Sendable {
+    var campaignID: String
+    var name: String
+    var game: String
+    var endsAt: Date?
+  }
+
+  static func targets(inventory: [DropCampaign], dashboard: [DropDashboardCampaign], skipping: Set<String> = [], now: Date = Date())
+    -> [Target]
+  {
+    var found: [String: Target] = [:]
+    for campaign in inventory where !skipping.contains(campaign.id) {
+      if let ends = campaign.endsAt, ends <= now { continue }
+      let toEarn = campaign.drops.contains { !$0.claimed && $0.progress < 1 && ($0.endsAt.map { $0 > now } ?? true) }
+      if toEarn { found[campaign.id] = Target(campaignID: campaign.id, name: campaign.name, game: campaign.game, endsAt: campaign.endsAt) }
+    }
+    let started = Set(inventory.map(\.id))
+    for campaign in dashboard where !started.contains(campaign.id) && !skipping.contains(campaign.id) && campaign.accountConnected {
+      if let ends = campaign.endsAt, ends <= now { continue }
+      found[campaign.id] = Target(campaignID: campaign.id, name: campaign.name, game: campaign.game, endsAt: campaign.endsAt)
+    }
+    return found.values.filter { !$0.game.isEmpty }.sorted { ($0.endsAt ?? .distantFuture, $0.name) < ($1.endsAt ?? .distantFuture, $1.name) }
+  }
+}
+
 /// The drop being earned on the channel being watched (`DropCurrentSessionContext`).
 struct DropSession: Equatable, Sendable {
   var dropID: String
@@ -267,6 +332,8 @@ enum Community {
   static let inventoryHash = "8337eb8541b314040b0edde0c09c5c7a2783ba1960aa9edfbf3bac16d0fec404"
   static let dropSessionHash = "4d06b702d25d652afb9ef835d2a550031f1cf762b193523a92166f40ea3d142b"
   static let claimDropHash = "a455deea71bdc9015b78eb49f4acfbce8baa7ccbedd28e549bb025bd0f751930"
+  static let dashboardHash = "c16bb890cc8ce7647a96ee69cd313d423a378a3dedadf630a1017cde18975feb"
+  static let campaignDetailsHash = "039277bf98f3130929262cc7c6efd9c141ca3749cb6dca442fc8ead9a53f77c1"
   static let predictHash = "b44682ecc88358817009f20e69d75081b1e58825bb40aa53d5dbadcc17c881d8"
 
   static func persisted(_ name: String, _ hash: String, _ variables: [String: Any]) -> [String: Any] {
@@ -414,6 +481,50 @@ extension TwitchAPI {
   }
 
   enum DropClaim: Sendable { case claimed, alreadyClaimed }
+
+  /// Every active campaign (the dashboard: started or not).
+  func dropDashboard() async throws -> [DropDashboardCampaign] {
+    guard TwitchAuth.shared.session != nil else { return [] }
+    return DropDashboardCampaign.parse(try await send(Community.persisted("ViewerDropsDashboard", Community.dashboardHash, ["fetchRewardCampaigns": false])))
+  }
+
+  /// Which channels a campaign counts on.
+  func dropCampaignChannels(campaignID: String) async throws -> DropCampaignChannels? {
+    guard let user = TwitchAuth.shared.session?.userID else { return nil }
+    return DropCampaignChannels.parse(
+      try await send(Community.persisted("DropCampaignDetails", Community.campaignDetailsHash, ["channelLogin": user, "dropID": campaignID])))
+  }
+
+  /// Live channels streaming a game with drops on, most watched first (logins).
+  func dropStreams(game: String, first: Int = 20) async throws -> [String] {
+    let data = try await query(
+      """
+      query DropStreams($name: String!, $first: Int!) {
+        game(name: $name) { streams(first: $first, options: { systemFilters: [DROPS_ENABLED], sort: VIEWER_COUNT }) {
+          edges { node { broadcaster { login } } } } }
+      }
+      """, variables: ["name": game, "first": first])
+    return data["game"]["streams"]["edges"].array.compactMap { $0["node"]["broadcaster"]["login"].string }
+  }
+
+  /// "Watches" a channel for drops the way Twitch counts them: the stream's lowest quality asked
+  /// for with the account's session, and its newest segment touched (not downloaded). False when
+  /// the channel isn't live. (As drop farmers do it; done every 20 s or so.)
+  func dropWatchPing(login: String, http client: HTTPClient) async -> Bool {
+    guard let token = try? await streamToken(login: login, playerType: "site", platform: "web") else { return false }
+    let masterURL = Usher.live(login: login, token: token, codecs: "h264", lowLatency: false)
+    guard let (master, response) = try? await client.data(for: URLRequest(url: masterURL)), response.statusCode == 200 else { return false }
+    let variants = HLSMaster.parse(String(decoding: master, as: UTF8.self), base: masterURL).variants.filter { !$0.isAudioOnly }
+    guard let lowest = variants.min(by: { $0.bandwidth < $1.bandwidth }), let mediaURL = URL(string: lowest.uri),
+      let (media, mediaResponse) = try? await client.data(for: URLRequest(url: mediaURL)), mediaResponse.statusCode == 200
+    else { return false }
+    let playlist = HLSMediaPlaylist.parse(String(decoding: media, as: UTF8.self), base: mediaURL)
+    guard let newest = playlist.regularSegments.last, let segmentURL = URL(string: newest.uri) else { return false }
+    var head = URLRequest(url: segmentURL)
+    head.httpMethod = "HEAD"
+    guard let (_, headResponse) = try? await client.data(for: head) else { return false }
+    return headResponse.statusCode == 200
+  }
 
   /// Claims an earned drop: claimed now, or it had been already (Twitch's list can go on saying
   /// a claimed drop isn't, for a while).

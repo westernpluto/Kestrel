@@ -742,6 +742,7 @@ struct DropsView: View {
 
   var body: some View {
     List {
+      if account.session != nil { DropFarmSection() }
       Section {
         Toggle("Claim drops by themselves", isOn: $settings.autoClaimDrops)
         Toggle("Claim the channel points bonus", isOn: $settings.autoClaimPoints)
@@ -809,6 +810,182 @@ struct DropRow: View {
         Button("Claim") { Task { await watcher.claim(drop) } }
           .buttonStyle(.borderedProminent)
       }
+    }
+  }
+}
+
+// MARK: - Farming drops
+
+/// Earns drops without a stream open: picks a campaign with drops still to earn (soonest ending
+/// first), finds a live channel it counts on, and "watches" it the way Twitch counts watching (the
+/// stream's lowest quality asked for with your session, its newest segment touched, every 20 s;
+/// no video downloaded). Progress is checked every 5 minutes; no progress for 15 minutes, or the
+/// channel ending, moves it on. Drops are claimed as they're earned (DropsWatcher).
+@MainActor
+final class DropFarmer: ObservableObject {
+  static let shared = DropFarmer()
+
+  enum State: Equatable {
+    case off
+    case looking
+    case farming(game: String, campaign: String, channel: String)
+    case waiting(String)
+  }
+  @Published private(set) var state: State = .off
+  /// The drop being earned on the channel farmed (as Twitch reports it).
+  @Published private(set) var progress: DropSession?
+
+  private var loop: Task<Void, Never>?
+  /// Campaigns passed over for now (no live channel, or no progress), forgotten every hour.
+  private var skipping: Set<String> = []
+  private var skippingSince = Date()
+  private let http = URLSessionHTTPClient(timeout: 12)
+
+  var farming: Bool { loop != nil }
+
+  func setEnabled(_ on: Bool) {
+    if on { start() } else { stop() }
+  }
+
+  func start() {
+    guard loop == nil, TwitchAuth.shared.session != nil else { return }
+    ActivityLog.shared.add("Drops: farming started")
+    loop = Task { [weak self] in await self?.run() }
+    AutoRecorder.shared.updateKeepAlive()
+  }
+
+  func stop() {
+    guard loop != nil else { return }
+    loop?.cancel()
+    loop = nil
+    state = .off
+    progress = nil
+    ActivityLog.shared.add("Drops: farming stopped")
+    AutoRecorder.shared.updateKeepAlive()
+  }
+
+  private func run() async {
+    while !Task.isCancelled {
+      if Date().timeIntervalSince(skippingSince) > 3600 {
+        skipping = []
+        skippingSince = Date()
+      }
+      state = .looking
+      await DropsWatcher.shared.refresh(claim: true)
+      let dashboard = (try? await TwitchAPI.shared.dropDashboard()) ?? []
+      let targets = DropFarmPlan.targets(inventory: DropsWatcher.shared.campaigns, dashboard: dashboard, skipping: skipping)
+      var farmedOne = false
+      for target in targets where !Task.isCancelled {
+        guard let channel = await channel(for: target) else {
+          skipping.insert(target.campaignID)
+          continue
+        }
+        farmedOne = true
+        await farm(target, on: channel)
+        break
+      }
+      guard !Task.isCancelled else { return }
+      if !farmedOne {
+        state = .waiting(targets.isEmpty ? "Nothing to farm right now" : "No live channel for your campaigns right now")
+        try? await Task.sleep(nanoseconds: 10 * 60 * 1_000_000_000)
+      }
+    }
+  }
+
+  /// A live channel the campaign counts on: one of its own channels if it has a list, else the
+  /// most watched streaming its game with drops on.
+  private func channel(for target: DropFarmPlan.Target) async -> (login: String, id: String)? {
+    let details = try? await TwitchAPI.shared.dropCampaignChannels(campaignID: target.campaignID)
+    let game = details?.game.isEmpty == false ? details!.game : target.game
+    let live = (try? await TwitchAPI.shared.dropStreams(game: game, first: 30)) ?? []
+    let allowed = details?.allowed ?? []
+    var candidates = allowed.isEmpty ? live : live.filter { allowed.contains($0.lowercased()) }
+    // (A listed channel that's live but not in the game's top 30.)
+    if candidates.isEmpty, !allowed.isEmpty {
+      for login in allowed.prefix(10) {
+        if let page = try? await TwitchAPI.shared.channelPage(login: login), page.stream != nil { candidates.append(login) }
+        if !candidates.isEmpty { break }
+      }
+    }
+    for login in candidates.prefix(5) {
+      if let page = try? await TwitchAPI.shared.channelPage(login: login), page.stream != nil { return (login, page.channel.id) }
+    }
+    return nil
+  }
+
+  private func farm(_ target: DropFarmPlan.Target, on channel: (login: String, id: String)) async {
+    state = .farming(game: target.game, campaign: target.name, channel: channel.login)
+    ActivityLog.shared.add("Drops: farming \(target.name) (\(target.game)) on \(channel.login)")
+    var lastMinutes: Int?
+    var stale = 0
+    var tick = 0
+    while !Task.isCancelled {
+      guard await TwitchAPI.shared.dropWatchPing(login: channel.login, http: http) else {
+        ActivityLog.shared.add("Drops: \(channel.login) isn't live any more; finding another channel")
+        return
+      }
+      tick += 1
+      // Every 5 minutes: is it counting, and is anything earned?
+      if tick % 15 == 0 {
+        let session = try? await TwitchAPI.shared.dropSession(channelID: channel.id)
+        progress = session
+        if let minutes = session?.minutesWatched, minutes != lastMinutes {
+          lastMinutes = minutes
+          stale = 0
+        } else {
+          stale += 1
+        }
+        await DropsWatcher.shared.refresh(claim: true)
+        let stillToEarn = DropFarmPlan.targets(inventory: DropsWatcher.shared.campaigns, dashboard: [])
+          .contains { $0.campaignID == target.campaignID }
+        let started = DropsWatcher.shared.campaigns.contains { $0.id == target.campaignID }
+        if started, !stillToEarn {
+          ActivityLog.shared.add("Drops: \(target.name) is done")
+          return
+        }
+        if stale >= 3 {
+          ActivityLog.shared.add("Drops: no progress on \(target.name) for 15 minutes on \(channel.login); trying another")
+          skipping.insert(target.campaignID)
+          return
+        }
+      }
+      try? await Task.sleep(nanoseconds: 20_000_000_000)
+    }
+  }
+}
+
+struct DropFarmSection: View {
+  @ObservedObject private var farmer = DropFarmer.shared
+  @ObservedObject private var settings = AppSettings.shared
+  @ObservedObject private var auto = AutoRecorder.shared
+
+  var body: some View {
+    Section {
+      Toggle("Farm drops automatically", isOn: $settings.farmDrops)
+        .onChange(of: settings.farmDrops) { farmer.setEnabled($0) }
+      switch farmer.state {
+      case .off:
+        EmptyView()
+      case .looking:
+        Label("Looking for a campaign and a channel…", systemImage: "magnifyingglass").font(.subheadline)
+      case .waiting(let why):
+        Label(why, systemImage: "clock").font(.subheadline).foregroundColor(.secondary)
+      case .farming(let game, let campaign, let channel):
+        VStack(alignment: .leading, spacing: 4) {
+          Label("Farming \(campaign)", systemImage: "leaf.fill").font(.subheadline.weight(.semibold))
+          Text("\(game) · watching \(channel) in the background").font(.caption).foregroundColor(.secondary)
+          if let progress = farmer.progress, progress.minutesRequired > 0 {
+            ProgressView(value: Double(progress.minutesWatched), total: Double(progress.minutesRequired)).tint(.accentTeal)
+            Text("\(progress.minutesWatched) of \(progress.minutesRequired) min toward the next drop").font(.caption2).foregroundColor(.secondary)
+          }
+        }
+      }
+    } header: {
+      Text("Farming")
+    } footer: {
+      Text(
+        "Kestrel picks a campaign with drops still to earn (the one ending soonest), finds a live channel it counts on, and watches it in the background with your account, the way Twitch counts watching, without playing any video (a few kilobytes every 20 seconds). It moves on when the channel goes offline or the drops stop counting, and claims each drop as it's earned. It runs while Kestrel's open, and with the phone locked when Run in the background is on (Recordings)\(auto.runInBackground ? "" : ": it's off now"). Twitch's rules are against automated watching: farming carries some risk to your account."
+      )
     }
   }
 }

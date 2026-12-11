@@ -1684,6 +1684,22 @@ func testCommunity() {
   check(ChannelPrediction.parse(locked)?.isOpen == false, "prediction: the locked one when none is open")
   check(ChannelPrediction.parse(JSONValue(["channel": ["activePredictionEvents": [], "lockedPredictionEvents": []]] as [String: Any])) == nil, "prediction: none")
   check(ChannelPrediction.query.contains("lockedPredictionEvents { id title"), "prediction: the query's fields")
+  // What to farm: drops still to earn, or campaigns not started; linked accounts only; soonest first.
+  let soon = Date().addingTimeInterval(3600), later = Date().addingTimeInterval(86_400)
+  func drop(_ id: String, watched: Int, claimed: Bool = false) -> DropCampaign.TimedDrop {
+    DropCampaign.TimedDrop(id: id, name: id, reward: id, rewardImageURL: nil, minutesRequired: 60, minutesWatched: watched, instanceID: nil, claimed: claimed, endsAt: nil)
+  }
+  let inv = [
+    DropCampaign(id: "done", name: "Done", game: "A", imageURL: nil, endsAt: soon, drops: [drop("d1", watched: 60, claimed: true)]),
+    DropCampaign(id: "late", name: "Late", game: "B", imageURL: nil, endsAt: later, drops: [drop("d2", watched: 10)]),
+  ]
+  let dash = [
+    DropDashboardCampaign(id: "late", name: "Late", game: "B", gameSlug: nil, endsAt: later, accountConnected: true),
+    DropDashboardCampaign(id: "new", name: "New", game: "C", gameSlug: nil, endsAt: soon, accountConnected: true),
+    DropDashboardCampaign(id: "unlinked", name: "Unlinked", game: "D", gameSlug: nil, endsAt: soon, accountConnected: false),
+  ]
+  check(DropFarmPlan.targets(inventory: inv, dashboard: dash).map(\.campaignID) == ["new", "late"], "farm plan: to earn, linked, soonest first")
+  check(DropFarmPlan.targets(inventory: inv, dashboard: dash, skipping: ["new"]).map(\.campaignID) == ["late"], "farm plan: skipped ones passed over")
   check(Community.describe("NOT_ENOUGH_POINTS") == "Not enough points", "refusals in words")
   check(Community.transactionID().count == 32, "transaction IDs")
 }
