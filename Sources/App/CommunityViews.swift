@@ -218,6 +218,9 @@ extension Community {
 
 struct PointsButton: View {
   @ObservedObject var community: CommunityModel
+  /// A narrow chat: a round bubble with just the icon (the balance is in the sheet), drops being
+  /// earned as a purple dot on it.
+  var compact = false
   @ObservedObject private var drops = DropsWatcher.shared
   @State private var showRewards = false
 
@@ -228,6 +231,19 @@ struct PointsButton: View {
       Button {
         showRewards = true
       } label: {
+        if compact {
+          let bonus = community.points?.claimID != nil
+          Image(systemName: balance == nil ? "shippingbox.fill" : bonus ? "gift.fill" : "circle.hexagongrid.fill")
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundColor(balance == nil ? .purple : bonus ? .yellow : .accentTeal)
+            .frame(width: 36, height: 36)
+            .background(Color.white.opacity(0.08), in: Circle())
+            .overlay(alignment: .topTrailing) {
+              if earning, balance != nil {
+                Circle().fill(Color.purple).frame(width: 9, height: 9).offset(x: -1, y: 1)
+              }
+            }
+        } else {
         HStack(spacing: 4) {
           if let balance {
             Image(systemName: community.points?.claimID != nil ? "gift.fill" : "circle.hexagongrid.fill")
@@ -244,6 +260,7 @@ struct PointsButton: View {
         .frame(height: 36)
         .background(Color.white.opacity(0.08), in: Capsule())
         .foregroundColor(.white)
+        }
       }
       .buttonStyle(PressableStyle())
       .accessibilityLabel(balance.map { "\(community.points?.name ?? "Points"): \($0)" } ?? "Drops")

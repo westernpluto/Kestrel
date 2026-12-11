@@ -1726,6 +1726,8 @@ struct ChatPanel: View {
   var active = true
   @ObservedObject private var account = TwitchAccount.shared
   @State private var draft = ""
+  /// The input bar's width (narrow: bubbles instead of text).
+  @State private var inputWidth: CGFloat = 400
   @State private var showLogin = false
   @State private var pickerOpen = false
   /// The picker takes the keyboard's place exactly, so switching between them leaves the message
@@ -2024,50 +2026,75 @@ struct ChatPanel: View {
           Text(rules).font(.caption2).foregroundColor(.secondary).padding(.horizontal, 4)
         }
         // Bottom-aligned: as the box grows with longer messages, its buttons stay by the last line.
+        // A narrow chat (beside the video, in landscape): round bubbles with icons instead of
+        // text squeezed until it breaks up. Idle, the points, the box and emotes are bubbles;
+        // writing, the box takes the room (the points bubble steps aside).
+        let compact = inputWidth < Self.compactInputWidth
+        let writing = focused || pickerOpen || !draftIsEmpty
+        let collapsed = compact && !writing
         HStack(alignment: .bottom, spacing: 8) {
-          PointsButton(community: chat.community)
+          if !(compact && writing) {
+            PointsButton(community: chat.community, compact: compact)
+              .transition(.scale(scale: 0.6).combined(with: .opacity))
+          }
           EmoteTextField(
             text: $draft, isFocused: $focused,
-            placeholder: !chat.canSend ? "Joining chat…" : chat.emoteOnly ? "Emotes only" : "Send a message",
+            placeholder: collapsed ? "" : inputPlaceholder(short: compact),
             enabled: chat.canSend && active,
             emoteURL: { chat.emoteURL(for: $0) }, onSubmit: send
           )
           .frame(minHeight: EmoteTextField.minHeight)
-          .padding(.leading, 12)
-          .padding(.trailing, 40)
+          .padding(.leading, collapsed ? 0 : 12)
+          .padding(.trailing, collapsed ? 0 : 40)
+          .frame(width: collapsed ? 36 : nil)
           .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+          // Collapsed: a chat bubble (a tap on it is a tap in the box, which opens the keyboard).
+          .overlay {
+            if collapsed {
+              Image(systemName: chat.canSend ? "bubble.left.fill" : "ellipsis.bubble.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(.white.opacity(chat.canSend && active ? 0.8 : 0.35))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+          }
           // Part of the box itself (not a neighbour in a row), so it moves with the box and can't
           // drift out of it while the keyboard comes and goes.
           .overlay(alignment: .bottomTrailing) {
-            Button {
-              if pickerOpen { focused = true } else { openPicker() }
-            } label: {
-              Image(systemName: pickerOpen ? "keyboard" : "face.smiling")
-                .font(.system(size: 18, weight: .medium))
-                .foregroundColor(pickerOpen ? .accentTeal : .white.opacity(0.75))
-                .frame(width: 32, height: 32)
-                // (A finger's worth to tap: 44 pt, the look unchanged.)
-                .contentShape(Rectangle().inset(by: -6))
-            }
-            .padding(.trailing, 4)
-            .padding(.bottom, 2)
-            .accessibilityLabel(pickerOpen ? "Keyboard" : "Emotes")
+            if !collapsed { emoteButton.padding(.trailing, 4).padding(.bottom, 2) }
           }
-          Button(action: send) {
-            Image(systemName: "paperplane.fill").font(.system(size: 16, weight: .semibold))
+          if collapsed {
+            emoteButton
               .frame(width: 36, height: 36)
-              .background(draftIsEmpty ? Color.white.opacity(0.08) : Color.accentTeal, in: Circle())
-              .contentShape(Rectangle().inset(by: -4))
-              .foregroundColor(.white)
-              .animation(.easeInOut(duration: 0.15), value: draftIsEmpty)
+              .background(Color.white.opacity(0.08), in: Circle())
+              .transition(.scale(scale: 0.6).combined(with: .opacity))
+            Spacer(minLength: 0)
+          } else {
+            Button(action: send) {
+              Image(systemName: "paperplane.fill").font(.system(size: 16, weight: .semibold))
+                .frame(width: 36, height: 36)
+                .background(draftIsEmpty ? Color.white.opacity(0.08) : Color.accentTeal, in: Circle())
+                .contentShape(Rectangle().inset(by: -4))
+                .foregroundColor(.white)
+                .animation(.easeInOut(duration: 0.15), value: draftIsEmpty)
+            }
+            .buttonStyle(PressableStyle())
+            .disabled(!chat.canSend || draftIsEmpty)
+            .accessibilityLabel("Send")
           }
-          .buttonStyle(PressableStyle())
-          .disabled(!chat.canSend || draftIsEmpty)
-          .accessibilityLabel("Send")
         }
+        .animation(.easeInOut(duration: 0.2), value: collapsed)
+        .animation(.easeInOut(duration: 0.2), value: compact && writing)
       }
       .padding(.horizontal, 10)
       .padding(.vertical, 8)
+      .background(
+        GeometryReader { proxy in
+          Color.clear
+            .onAppear { inputWidth = proxy.size.width }
+            .onChange(of: proxy.size.width) { inputWidth = $0 }
+        }
+      )
     } else {
       Button {
         showLogin = true
@@ -2083,6 +2110,31 @@ struct ChatPanel: View {
   }
 
   private var draftIsEmpty: Bool { draft.trimmingCharacters(in: .whitespaces).isEmpty }
+
+  /// Below this width (the whole bar), the bar goes to bubbles: the points' balance and the box
+  /// beside it no longer both fit with room to write.
+  static let compactInputWidth: CGFloat = 300
+
+  private func inputPlaceholder(short: Bool) -> String {
+    if !chat.canSend { return short ? "Joining…" : "Joining chat…" }
+    if chat.emoteOnly { return short ? "Emotes" : "Emotes only" }
+    return short ? "Message" : "Send a message"
+  }
+
+  /// Emotes (or back to the keyboard while they're open).
+  private var emoteButton: some View {
+    Button {
+      if pickerOpen { focused = true } else { openPicker() }
+    } label: {
+      Image(systemName: pickerOpen ? "keyboard" : "face.smiling")
+        .font(.system(size: 18, weight: .medium))
+        .foregroundColor(pickerOpen ? .accentTeal : .white.opacity(0.75))
+        .frame(width: 32, height: 32)
+        // (A finger's worth to tap: 44 pt, the look unchanged.)
+        .contentShape(Rectangle().inset(by: -6))
+    }
+    .accessibilityLabel(pickerOpen ? "Keyboard" : "Emotes")
+  }
 
   private func send() {
     let text = draft
