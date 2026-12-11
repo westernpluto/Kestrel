@@ -943,6 +943,8 @@ final class DropFarmer: ObservableObject {
     case looking
     case farming(game: String, campaign: String, channel: String)
     case waiting(String)
+    /// Twitch counts one channel at a time: farming steps aside while you watch another stream.
+    case paused(watching: String)
   }
   @Published private(set) var state: State = .off
   /// The drop being earned on the channel farmed (as Twitch reports it).
@@ -1039,6 +1041,15 @@ final class DropFarmer: ObservableObject {
     return nil
   }
 
+  /// The live stream being watched in the app, if any (the player, mini player included, or
+  /// multi-view on screen).
+  private static var watchingLive: [Channel] {
+    let app = AppModel.shared
+    if case .live(let channel) = app.playing { return [channel] }
+    if let multiview = app.multiview, !app.multiviewMinimized { return multiview.tiles.map(\.channel) }
+    return []
+  }
+
   private func farm(_ target: DropFarmPlan.Target, on channel: (login: String, id: String)) async {
     state = .farming(game: target.game, campaign: target.name, channel: channel.login)
     ActivityLog.shared.add("Drops: farming \(target.name) (\(target.game)) on \(channel.login)")
@@ -1046,6 +1057,22 @@ final class DropFarmer: ObservableObject {
     var stale = 0
     var tick = 0
     while !Task.isCancelled {
+      // Watching another live stream: that's the one Twitch counts now, so wait (and don't take
+      // the pause for the campaign being stuck).
+      let live = Self.watchingLive
+      if let watching = live.first, !live.contains(where: { $0.login == channel.login }) {
+        if state != .paused(watching: watching.displayName) {
+          state = .paused(watching: watching.displayName)
+          ActivityLog.shared.add("Drops: farming paused while \(watching.login) plays")
+        }
+        try? await Task.sleep(nanoseconds: 20_000_000_000)
+        continue
+      }
+      if case .paused = state {
+        state = .farming(game: target.game, campaign: target.name, channel: channel.login)
+        lastMinutes = nil
+        stale = 0
+      }
       guard await TwitchAPI.shared.dropWatchPing(login: channel.login, http: http) else {
         ActivityLog.shared.add("Drops: \(channel.login) isn't live any more; finding another channel")
         return
@@ -1096,6 +1123,9 @@ struct DropFarmSection: View {
         Label("Looking for a campaign and a channel…", systemImage: "magnifyingglass").font(.subheadline)
       case .waiting(let why):
         Label(why, systemImage: "clock").font(.subheadline).foregroundColor(.secondary)
+      case .paused(let watching):
+        Label("Paused while you watch \(watching): Twitch counts one stream at a time. Farming picks up when you close it.", systemImage: "pause.circle")
+          .font(.subheadline).foregroundColor(.secondary)
       case .farming(let game, let campaign, let channel):
         VStack(alignment: .leading, spacing: 4) {
           Label("Farming \(campaign)", systemImage: "leaf.fill").font(.subheadline.weight(.semibold))
