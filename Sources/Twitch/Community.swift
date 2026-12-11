@@ -282,9 +282,10 @@ enum DropFarmPlan {
     var endsAt: Date?
   }
 
-  static func targets(inventory: [DropCampaign], dashboard: [DropDashboardCampaign], skipping: Set<String> = [], now: Date = Date())
-    -> [Target]
-  {
+  /// - Parameter only: the campaigns picked to farm (nil: any).
+  static func targets(
+    inventory: [DropCampaign], dashboard: [DropDashboardCampaign], only: Set<String>? = nil, skipping: Set<String> = [], now: Date = Date()
+  ) -> [Target] {
     var found: [String: Target] = [:]
     for campaign in inventory where !skipping.contains(campaign.id) {
       if let ends = campaign.endsAt, ends <= now { continue }
@@ -296,7 +297,7 @@ enum DropFarmPlan {
       if let ends = campaign.endsAt, ends <= now { continue }
       found[campaign.id] = Target(campaignID: campaign.id, name: campaign.name, game: campaign.game, endsAt: campaign.endsAt)
     }
-    return found.values.filter { !$0.game.isEmpty }.sorted { ($0.endsAt ?? .distantFuture, $0.name) < ($1.endsAt ?? .distantFuture, $1.name) }
+    return found.values.filter { target in !target.game.isEmpty && (only?.contains(target.campaignID) ?? true) }.sorted { ($0.endsAt ?? .distantFuture, $0.name) < ($1.endsAt ?? .distantFuture, $1.name) }
   }
 }
 

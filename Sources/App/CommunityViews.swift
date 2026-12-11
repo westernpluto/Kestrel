@@ -639,6 +639,17 @@ struct RewardTextAlert: View, Equatable {
 final class DropsWatcher: ObservableObject {
   static let shared = DropsWatcher()
   @Published private(set) var campaigns: [DropCampaign] = []
+  /// Every active campaign (Twitch's dashboard), started or not.
+  @Published private(set) var available: [DropDashboardCampaign] = []
+  /// The campaigns picked to farm (see DropFarmer), kept across launches.
+  @Published private(set) var picked: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "drops.farmPicked") ?? [])
+
+  func setPicked(_ id: String, _ on: Bool) {
+    if on { picked.insert(id) } else { picked.remove(id) }
+    UserDefaults.standard.set(Array(picked), forKey: "drops.farmPicked")
+    // Farming now picks up the change (moved off a campaign no longer picked, onto a new one).
+    if DropFarmer.shared.farming { DropFarmer.shared.restart() }
+  }
   @Published private(set) var loading = false
   @Published private(set) var lastChecked: Date?
   @Published var notice: String?
@@ -668,6 +679,7 @@ final class DropsWatcher: ObservableObject {
     loading = true
     defer { loading = false }
     guard var fresh = try? await TwitchAPI.shared.dropCampaigns() else { return }
+    if let dashboard = try? await TwitchAPI.shared.dropDashboard() { available = dashboard }
     // Claimed here before: claimed, whatever Twitch's list still says (it can go on calling a
     // claimed drop unclaimed, and the same drop was claimed and announced every check).
     for c in fresh.indices {
@@ -753,27 +765,21 @@ struct DropsView: View {
       }
       if account.session == nil {
         Section { Text("Sign in with Twitch to see your drops.").foregroundColor(.secondary) }
-      } else if watcher.campaigns.isEmpty {
+      } else if items.isEmpty {
         Section {
           if watcher.loading {
             ProgressView().frame(maxWidth: .infinity)
           } else {
-            Text("No drop campaigns in progress. Watch a channel with drops enabled (the stream's title or tags usually say so) and they'll show here.")
-              .foregroundColor(.secondary)
+            Text("No drop campaigns running right now.").foregroundColor(.secondary)
           }
         }
       }
-      ForEach(watcher.campaigns) { campaign in
+      // Every running campaign, by game: what it gives and how far along, and a Farm switch.
+      ForEach(games, id: \.self) { game in
         Section {
-          ForEach(campaign.drops) { drop in DropRow(drop: drop) }
+          ForEach(items.filter { $0.game == game }) { item in CampaignRow(item: item) }
         } header: {
-          HStack(spacing: 8) {
-            RemoteImage(url: campaign.imageURL.flatMap(URL.init(string:))).frame(width: 24, height: 32).clipShape(RoundedRectangle(cornerRadius: 3))
-            VStack(alignment: .leading, spacing: 1) {
-              Text(campaign.name).font(.subheadline.weight(.semibold)).textCase(nil)
-              Text(campaign.game + (campaign.endsAt.map { " · ends \(Format.relative($0))" } ?? "")).font(.caption2).textCase(nil)
-            }
-          }
+          Text(game)
         }
       }
       Section { MiniPlayerSpacer() }
@@ -783,6 +789,113 @@ struct DropsView: View {
     .task { await watcher.refresh(claim: settings.autoClaimDrops) }
   }
 
+  /// The campaigns running (the dashboard) and the ones in progress (with their drops), merged:
+  /// picked ones first within each game, then by when they end.
+  private var items: [CampaignItem] {
+    var byID: [String: CampaignItem] = [:]
+    for c in watcher.available {
+      byID[c.id] = CampaignItem(id: c.id, name: c.name, game: c.game, endsAt: c.endsAt, imageURL: nil, drops: nil, accountConnected: c.accountConnected)
+    }
+    for c in watcher.campaigns {
+      let linked = byID[c.id]?.accountConnected ?? true
+      byID[c.id] = CampaignItem(id: c.id, name: c.name, game: c.game, endsAt: c.endsAt, imageURL: c.imageURL, drops: c.drops, accountConnected: linked)
+    }
+    return byID.values.sorted {
+      let a = watcher.picked.contains($0.id), b = watcher.picked.contains($1.id)
+      if a != b { return a }
+      return ($0.endsAt ?? .distantFuture, $0.name) < ($1.endsAt ?? .distantFuture, $1.name)
+    }
+  }
+
+  /// Games with picked campaigns first, then by name.
+  private var games: [String] {
+    let all = items
+    let pickedGames = Set(all.filter { watcher.picked.contains($0.id) }.map(\.game))
+    return Array(Set(all.map(\.game))).sorted {
+      let a = pickedGames.contains($0), b = pickedGames.contains($1)
+      if a != b { return a }
+      return $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+    }
+  }
+}
+
+/// A running campaign, as the Drops screen lists it.
+struct CampaignItem: Identifiable, Equatable {
+  var id: String
+  var name: String
+  var game: String
+  var endsAt: Date?
+  var imageURL: String?
+  /// Its drops and progress (nil: not started yet: Twitch lists those once watching starts).
+  var drops: [DropCampaign.TimedDrop]?
+  var accountConnected: Bool
+}
+
+/// One campaign: its name, when it ends, how far along, and Farm; tap to see its drops.
+struct CampaignRow: View {
+  let item: CampaignItem
+  @ObservedObject private var watcher = DropsWatcher.shared
+  @ObservedObject private var farmer = DropFarmer.shared
+  @State private var open = false
+
+  var body: some View {
+    let picked = watcher.picked.contains(item.id)
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(spacing: 10) {
+        Button {
+          withAnimation(.easeInOut(duration: 0.2)) { open.toggle() }
+        } label: {
+          HStack(spacing: 10) {
+            RemoteImage(url: item.imageURL.flatMap(URL.init(string:)), contentMode: .fit)
+              .frame(width: 36, height: 36).background(Color.white.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: 6))
+            VStack(alignment: .leading, spacing: 2) {
+              Text(item.name).font(.subheadline.weight(.semibold)).foregroundColor(.primary).lineLimit(2)
+              Text(summary).font(.caption).foregroundColor(.secondary)
+              if !item.accountConnected {
+                Text("Needs your game account linked on Twitch").font(.caption2).foregroundColor(.orange)
+              } else if isFarmingThis {
+                Label("Farming now", systemImage: "leaf.fill").font(.caption2.weight(.semibold)).foregroundColor(.accentTeal)
+              }
+            }
+            Spacer(minLength: 4)
+            Image(systemName: open ? "chevron.up" : "chevron.down").font(.caption.weight(.semibold)).foregroundColor(.secondary)
+          }
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        Toggle("Farm", isOn: Binding(get: { picked }, set: { watcher.setPicked(item.id, $0) }))
+          .labelsHidden()
+          .tint(.accentTeal)
+          .disabled(!item.accountConnected)
+          .accessibilityLabel("Farm \(item.name)")
+      }
+      if open {
+        if let drops = item.drops, !drops.isEmpty {
+          ForEach(drops) { drop in DropRow(drop: drop) }
+        } else {
+          Text("Not started yet: its drops and progress show once it's being watched or farmed.")
+            .font(.caption).foregroundColor(.secondary)
+        }
+      }
+    }
+    .padding(.vertical, 2)
+  }
+
+  private var isFarmingThis: Bool {
+    if case .farming(_, let campaign, _) = farmer.state { return campaign == item.name }
+    return false
+  }
+
+  private var summary: String {
+    var parts: [String] = []
+    if let drops = item.drops, !drops.isEmpty {
+      parts.append("\(drops.filter(\.claimed).count) of \(drops.count) claimed")
+    } else {
+      parts.append("Not started")
+    }
+    if let ends = item.endsAt { parts.append("ends \(Format.relative(ends))") }
+    return parts.joined(separator: " · ")
+  }
 }
 
 /// One drop: what it gives, how far along, and Claim once it's earned.
@@ -854,6 +967,14 @@ final class DropFarmer: ObservableObject {
     AutoRecorder.shared.updateKeepAlive()
   }
 
+  /// Starts over (the picks changed).
+  func restart() {
+    loop?.cancel()
+    loop = nil
+    skipping = []
+    start()
+  }
+
   func stop() {
     guard loop != nil else { return }
     loop?.cancel()
@@ -872,8 +993,13 @@ final class DropFarmer: ObservableObject {
       }
       state = .looking
       await DropsWatcher.shared.refresh(claim: true)
-      let dashboard = (try? await TwitchAPI.shared.dropDashboard()) ?? []
-      let targets = DropFarmPlan.targets(inventory: DropsWatcher.shared.campaigns, dashboard: dashboard, skipping: skipping)
+      let watcher = DropsWatcher.shared
+      guard !watcher.picked.isEmpty else {
+        state = .waiting("Pick the campaigns to farm below")
+        try? await Task.sleep(nanoseconds: 10 * 60 * 1_000_000_000)
+        continue
+      }
+      let targets = DropFarmPlan.targets(inventory: watcher.campaigns, dashboard: watcher.available, only: watcher.picked, skipping: skipping)
       var farmedOne = false
       for target in targets where !Task.isCancelled {
         guard let channel = await channel(for: target) else {
@@ -886,7 +1012,7 @@ final class DropFarmer: ObservableObject {
       }
       guard !Task.isCancelled else { return }
       if !farmedOne {
-        state = .waiting(targets.isEmpty ? "Nothing to farm right now" : "No live channel for your campaigns right now")
+        state = .waiting(targets.isEmpty ? "Your picked campaigns have nothing left to earn" : "No live channel for your picked campaigns right now")
         try? await Task.sleep(nanoseconds: 10 * 60 * 1_000_000_000)
       }
     }
@@ -936,7 +1062,7 @@ final class DropFarmer: ObservableObject {
           stale += 1
         }
         await DropsWatcher.shared.refresh(claim: true)
-        let stillToEarn = DropFarmPlan.targets(inventory: DropsWatcher.shared.campaigns, dashboard: [])
+        let stillToEarn = DropFarmPlan.targets(inventory: DropsWatcher.shared.campaigns, dashboard: [], only: DropsWatcher.shared.picked)
           .contains { $0.campaignID == target.campaignID }
         let started = DropsWatcher.shared.campaigns.contains { $0.id == target.campaignID }
         if started, !stillToEarn {
@@ -984,7 +1110,7 @@ struct DropFarmSection: View {
       Text("Farming")
     } footer: {
       Text(
-        "Kestrel picks a campaign with drops still to earn (the one ending soonest), finds a live channel it counts on, and watches it in the background with your account, the way Twitch counts watching, without playing any video (a few kilobytes every 20 seconds). It moves on when the channel goes offline or the drops stop counting, and claims each drop as it's earned. It runs while Kestrel's open, and with the phone locked when Run in the background is on (Recordings)\(auto.runInBackground ? "" : ": it's off now"). Twitch's rules are against automated watching: farming carries some risk to your account."
+        "Turn on Farm beside the campaigns you want. Kestrel takes the picked one ending soonest that has drops left to earn, finds a live channel it counts on, and watches it in the background with your account, the way Twitch counts watching, without playing any video (a few kilobytes every 20 seconds). It moves on when the channel goes offline or the drops stop counting, and claims each drop as it's earned. It runs while Kestrel's open, and with the phone locked when Run in the background is on (Recordings)\(auto.runInBackground ? "" : ": it's off now"). Twitch's rules are against automated watching: farming carries some risk to your account."
       )
     }
   }

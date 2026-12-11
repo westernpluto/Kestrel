@@ -1700,6 +1700,8 @@ func testCommunity() {
   ]
   check(DropFarmPlan.targets(inventory: inv, dashboard: dash).map(\.campaignID) == ["new", "late"], "farm plan: to earn, linked, soonest first")
   check(DropFarmPlan.targets(inventory: inv, dashboard: dash, skipping: ["new"]).map(\.campaignID) == ["late"], "farm plan: skipped ones passed over")
+  check(DropFarmPlan.targets(inventory: inv, dashboard: dash, only: ["late", "done"]).map(\.campaignID) == ["late"], "farm plan: only the picked ones (with drops to earn)")
+  check(DropFarmPlan.targets(inventory: inv, dashboard: dash, only: []).isEmpty, "farm plan: none picked, none farmed")
   check(Community.describe("NOT_ENOUGH_POINTS") == "Not enough points", "refusals in words")
   check(Community.transactionID().count == 32, "transaction IDs")
 }
