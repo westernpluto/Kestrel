@@ -1596,6 +1596,20 @@ func testMasterWarm() {
 /// Channel points, polls and drops read from Twitch's answers (a real channel's points context,
 /// captured; a poll and an inventory as Twitch shapes them).
 func testCommunity() {
+  do {
+    let now = Date(timeIntervalSince1970: 1_000_000)
+    func c(_ id: String, _ game: String, linked: Bool = true) -> DropDashboardCampaign {
+      DropDashboardCampaign(id: id, name: id, game: game, gameSlug: nil, endsAt: now.addingTimeInterval(86_400), accountConnected: linked)
+    }
+    let first = DropAlerts.remember([c("a", "Rust")], in: [:], now: now)
+    check(first["a"] == 0 && !DropAlerts.isNew("a", seen: first, now: now), "drop alerts: what's running at first isn't new")
+    let dash = [c("a", "Rust"), c("b", "rust"), c("x", "Other"), c("u", "Rust", linked: false), c("p", "Rust")]
+    let fresh = DropAlerts.fresh(dashboard: dash, seen: first, games: ["Rust"], picked: ["p"], now: now)
+    check(fresh.map(\.id) == ["b"], "drop alerts: new, a farmed game, linked, not picked")
+    let later = DropAlerts.remember(dash, in: first, now: now)
+    check(DropAlerts.isNew("b", seen: later, now: now) && !DropAlerts.isNew("b", seen: later, now: now.addingTimeInterval(3 * 86_400)), "drop alerts: new for two days")
+    check(DropAlerts.fresh(dashboard: dash, seen: later, games: ["Rust"], picked: [], now: now).isEmpty, "drop alerts: told once")
+  }
   let dir = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent()
   if let data = try? Data(contentsOf: dir.appendingPathComponent("twitch_channel_points.json")),
     let object = try? JSONSerialization.jsonObject(with: data)

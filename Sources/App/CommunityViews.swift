@@ -664,8 +664,36 @@ final class DropsWatcher: ObservableObject {
   func setPicked(_ id: String, _ on: Bool) {
     if on { picked.insert(id) } else { picked.remove(id) }
     UserDefaults.standard.set(Array(picked), forKey: "drops.farmPicked")
+    // Games farmed: new campaigns for them are worth telling about.
+    if on, let game = (available.first { $0.id == id }?.game ?? campaigns.first { $0.id == id }?.game), !game.isEmpty {
+      farmedGames.insert(game)
+      UserDefaults.standard.set(Array(farmedGames), forKey: "drops.farmedGames")
+    }
     // Farming now picks up the change (moved off a campaign no longer picked, onto a new one).
     if DropFarmer.shared.farming { DropFarmer.shared.restart() }
+  }
+  /// Games ever picked to farm (kept across launches).
+  private(set) var farmedGames: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "drops.farmedGames") ?? [])
+  /// Campaigns seen, by ID: when first seen (0: there when keeping track began). See DropAlerts.
+  @Published private(set) var seen: [String: Double] = UserDefaults.standard.dictionary(forKey: "drops.seen") as? [String: Double] ?? [:]
+
+  func isNew(_ id: String) -> Bool { DropAlerts.isNew(id, seen: seen) }
+
+  /// New campaigns for games farmed before: a notification for each (once).
+  private func noteNewCampaigns(_ dashboard: [DropDashboardCampaign]) async {
+    guard !dashboard.isEmpty else { return }
+    let fresh = DropAlerts.fresh(dashboard: dashboard, seen: seen, games: farmedGames, picked: picked)
+    seen = DropAlerts.remember(dashboard, in: seen)
+    UserDefaults.standard.set(seen, forKey: "drops.seen")
+    guard AppSettings.shared.newDropAlerts else { return }
+    for campaign in fresh.prefix(3) {
+      ActivityLog.shared.add("Drops: new campaign \(campaign.name) (\(campaign.game))")
+      let content = UNMutableNotificationContent()
+      content.title = "New \(campaign.game) drops"
+      content.body = "\(campaign.name): turn on Farm for it in Settings › Drops & channel points."
+      content.threadIdentifier = "drops"
+      try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "drops-new-\(campaign.id)", content: content, trigger: nil))
+    }
   }
   @Published private(set) var loading = false
   @Published private(set) var lastChecked: Date?
@@ -696,7 +724,10 @@ final class DropsWatcher: ObservableObject {
     loading = true
     defer { loading = false }
     guard var fresh = try? await TwitchAPI.shared.dropCampaigns() else { return }
-    if let dashboard = try? await TwitchAPI.shared.dropDashboard() { available = dashboard }
+    if let dashboard = try? await TwitchAPI.shared.dropDashboard() {
+      available = dashboard
+      await noteNewCampaigns(dashboard)
+    }
     // Claimed here before: claimed, whatever Twitch's list still says (it can go on calling a
     // claimed drop unclaimed, and the same drop was claimed and announced every check).
     for c in fresh.indices {
@@ -775,6 +806,7 @@ struct DropsView: View {
       Section {
         Toggle("Claim drops by themselves", isOn: $settings.autoClaimDrops)
         Toggle("Claim the channel points bonus", isOn: $settings.autoClaimPoints)
+        Toggle("Tell me about new drops for games I've farmed", isOn: $settings.newDropAlerts)
       } footer: {
         Text(
           "Drops are earned by watching a channel taking part in a campaign while signed in, as on twitch.tv: Kestrel plays the stream with your account, which is what counts. They're checked every 15 minutes while Kestrel's open, and claimed as soon as they're earned. Channel points and the bonus chest show beside the chat box."
@@ -866,7 +898,13 @@ struct CampaignRow: View {
             RemoteImage(url: item.imageURL.flatMap(URL.init(string:)), contentMode: .fit)
               .frame(width: 36, height: 36).background(Color.white.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: 6))
             VStack(alignment: .leading, spacing: 2) {
-              Text(item.name).font(.subheadline.weight(.semibold)).foregroundColor(.primary).lineLimit(2)
+              HStack(spacing: 6) {
+                Text(item.name).font(.subheadline.weight(.semibold)).foregroundColor(.primary).lineLimit(2)
+                if watcher.isNew(item.id) {
+                  Text("NEW").font(.system(size: 9, weight: .heavy)).foregroundColor(.white)
+                    .padding(.horizontal, 5).padding(.vertical, 2).background(Color.purple, in: Capsule())
+                }
+              }
               Text(summary).font(.caption).foregroundColor(.secondary)
               if !item.accountConnected {
                 Text("Needs your game account linked on Twitch").font(.caption2).foregroundColor(.orange)
@@ -1048,6 +1086,9 @@ final class DropFarmer: ObservableObject {
     let live = (try? await TwitchAPI.shared.dropStreams(game: game, first: 30)) ?? []
     let allowed = details?.allowed ?? []
     var candidates = allowed.isEmpty ? live : live.filter { allowed.contains($0.lowercased()) }
+    // Channels followed first: if it's watching anyway, better someone you like.
+    let followed = Set(FollowingStore.shared.live.map { $0.channel.login.lowercased() })
+    candidates = candidates.filter { followed.contains($0.lowercased()) } + candidates.filter { !followed.contains($0.lowercased()) }
     // (A listed channel that's live but not in the game's top 30.)
     if candidates.isEmpty, !allowed.isEmpty {
       for login in allowed.prefix(10) {

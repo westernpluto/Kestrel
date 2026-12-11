@@ -301,6 +301,39 @@ enum DropFarmPlan {
   }
 }
 
+/// New drop campaigns worth telling about: running, for a game farmed before, its account
+/// linked, and not seen before (`seen`: campaign ID → when first seen; 0 for the ones there when
+/// this started keeping track, which are never "new").
+enum DropAlerts {
+  /// Campaigns first seen this long ago or less show as new.
+  static let newFor: TimeInterval = 2 * 86_400
+
+  static func fresh(dashboard: [DropDashboardCampaign], seen: [String: Double], games: Set<String>, picked: Set<String>, now: Date = Date())
+    -> [DropDashboardCampaign]
+  {
+    let lowered = Set(games.map { $0.lowercased() })
+    return dashboard.filter { campaign in
+      seen[campaign.id] == nil && !picked.contains(campaign.id) && campaign.accountConnected
+        && lowered.contains(campaign.game.lowercased()) && (campaign.endsAt.map { $0 > now } ?? true)
+    }
+  }
+
+  /// `seen` with the dashboard's campaigns added (at `now`, or 0 the first time, so what's running
+  /// when this starts isn't announced), and ones gone for a while dropped.
+  static func remember(_ dashboard: [DropDashboardCampaign], in seen: [String: Double], now: Date = Date()) -> [String: Double] {
+    let first = seen.isEmpty
+    let stamp = first ? 0 : now.timeIntervalSince1970
+    var next = seen.filter { $0.value == 0 || now.timeIntervalSince1970 - $0.value < 120 * 86_400 }
+    for campaign in dashboard where next[campaign.id] == nil { next[campaign.id] = stamp }
+    return next
+  }
+
+  static func isNew(_ id: String, seen: [String: Double], now: Date = Date()) -> Bool {
+    guard let first = seen[id], first > 0 else { return false }
+    return now.timeIntervalSince1970 - first < newFor
+  }
+}
+
 /// The drop being earned on the channel being watched (`DropCurrentSessionContext`).
 struct DropSession: Equatable, Sendable {
   var dropID: String
