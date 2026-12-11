@@ -667,7 +667,12 @@ final class DropsWatcher: ObservableObject {
     guard TwitchAuth.shared.session != nil else { return }
     loading = true
     defer { loading = false }
-    guard let fresh = try? await TwitchAPI.shared.dropCampaigns() else { return }
+    guard var fresh = try? await TwitchAPI.shared.dropCampaigns() else { return }
+    // Claimed here before: claimed, whatever Twitch's list still says (it can go on calling a
+    // claimed drop unclaimed, and the same drop was claimed and announced every check).
+    for c in fresh.indices {
+      for d in fresh[c].drops.indices where Self.claimedBefore(fresh[c].drops[d]) { fresh[c].drops[d].claimed = true }
+    }
     campaigns = fresh
     lastChecked = Date()
     guard claim else { return }
@@ -676,18 +681,25 @@ final class DropsWatcher: ObservableObject {
 
   @discardableResult
   func claim(_ drop: DropCampaign.TimedDrop, quietly: Bool = true) async -> Bool {
-    guard let instance = drop.instanceID else { return false }
+    guard let instance = drop.instanceID, !Self.claimedBefore(drop), !claiming.contains(instance) else { return false }
+    claiming.insert(instance)
+    defer { claiming.remove(instance) }
     do {
-      try await Community.withIntegrity { headers in try await TwitchAPI.shared.claimDrop(instanceID: instance, headers: headers) }
+      let result = try await Community.withIntegrity { headers in try await TwitchAPI.shared.claimDrop(instanceID: instance, headers: headers) }
+      Self.rememberClaimed(drop)
+      markClaimed(drop.id)
+      guard result == .claimed else {
+        ActivityLog.shared.add("Drops: \(drop.reward) was claimed already")
+        return true
+      }
       ActivityLog.shared.add("Drops: claimed \(drop.reward)")
       notice = "Claimed \(drop.reward)"
-      markClaimed(drop.id)
       if !quietly || UIApplication.shared.applicationState != .active {
         let content = UNMutableNotificationContent()
         content.title = "Drop claimed"
         content.body = drop.reward
         content.threadIdentifier = "drops"
-        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "drop-\(drop.id)", content: content, trigger: nil))
+        try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "drop-\(instance)", content: content, trigger: nil))
       }
       return true
     } catch {
@@ -695,6 +707,25 @@ final class DropsWatcher: ObservableObject {
       notice = error.localizedDescription
       return false
     }
+  }
+
+  /// Claims in flight (two checks at once claimed the same drop twice).
+  private var claiming: Set<String> = []
+
+  /// Drops claimed from here, by claim ID and drop ID, kept across launches (a while: a campaign's
+  /// drops are gone from Twitch's list once it ends).
+  private static let claimedKey = "drops.claimed"
+  private static func claimedBefore(_ drop: DropCampaign.TimedDrop) -> Bool {
+    let claimed = UserDefaults.standard.dictionary(forKey: claimedKey) as? [String: Double] ?? [:]
+    return claimed[drop.id] != nil || drop.instanceID.map { claimed[$0] != nil } == true
+  }
+  private static func rememberClaimed(_ drop: DropCampaign.TimedDrop) {
+    var claimed = UserDefaults.standard.dictionary(forKey: claimedKey) as? [String: Double] ?? [:]
+    let now = Date().timeIntervalSince1970
+    claimed = claimed.filter { now - $0.value < 120 * 86_400 }
+    claimed[drop.id] = now
+    if let instance = drop.instanceID { claimed[instance] = now }
+    UserDefaults.standard.set(claimed, forKey: claimedKey)
   }
 
   private func markClaimed(_ id: String) {
@@ -766,8 +797,12 @@ struct DropRow: View {
         if drop.claimed {
           Label("Claimed", systemImage: "checkmark.circle.fill").font(.caption).foregroundColor(.green)
         } else {
-          ProgressView(value: drop.progress).tint(.accentTeal)
+          ProgressView(value: drop.progress).tint(drop.counting ? .accentTeal : .gray)
           Text("\(drop.minutesWatched) of \(drop.minutesRequired) min watched").font(.caption2).foregroundColor(.secondary)
+          if !drop.counting {
+            Text("Not counting yet: Twitch wants something done first (usually claiming the drop before it)")
+              .font(.caption2).foregroundColor(.orange)
+          }
         }
       }
       if drop.claimable {

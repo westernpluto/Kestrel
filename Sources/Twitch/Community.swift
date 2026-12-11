@@ -197,8 +197,13 @@ struct DropCampaign: Identifiable, Equatable, Sendable {
     var instanceID: String?
     var claimed: Bool
     var endsAt: Date?
+    /// Twitch counts its minutes (false: something before it has to be done first, such as
+    /// claiming the drop before it, or linking an account).
+    var counting = true
 
-    var claimable: Bool { !claimed && instanceID != nil }
+    /// Earned and not yet claimed. (Twitch can give a drop its claim ID before its minutes are all
+    /// in, so the minutes count too.)
+    var claimable: Bool { !claimed && instanceID != nil && (minutesRequired == 0 || minutesWatched >= minutesRequired) }
     var progress: Double { minutesRequired > 0 ? min(1, Double(minutesWatched) / Double(minutesRequired)) : 0 }
   }
   var id: String
@@ -219,8 +224,9 @@ struct DropCampaign: Identifiable, Equatable, Sendable {
         return TimedDrop(
           id: dropID, name: d["name"].string ?? "", reward: benefit["name"].string ?? d["name"].string ?? "",
           rewardImageURL: benefit["imageAssetURL"].string, minutesRequired: d["requiredMinutesWatched"].int ?? 0,
-          minutesWatched: mine["currentMinutesWatched"].int ?? 0, instanceID: mine["dropInstanceID"].string,
-          claimed: mine["isClaimed"].bool ?? false, endsAt: d["endAt"].string.flatMap(Community.date))
+          minutesWatched: (mine["isClaimed"].bool ?? false) ? (d["requiredMinutesWatched"].int ?? 0) : (mine["currentMinutesWatched"].int ?? 0),
+          instanceID: mine["dropInstanceID"].string, claimed: mine["isClaimed"].bool ?? false, endsAt: d["endAt"].string.flatMap(Community.date),
+          counting: mine["hasPreconditionsMet"].bool ?? true)
       }
       return DropCampaign(
         id: id, name: c["name"].string ?? "", game: c["game"]["displayName"].string ?? c["game"]["name"].string ?? "",
@@ -407,13 +413,20 @@ extension TwitchAPI {
     return DropSession.parse(data)
   }
 
-  func claimDrop(instanceID: String, headers: [String: String]) async throws {
+  enum DropClaim: Sendable { case claimed, alreadyClaimed }
+
+  /// Claims an earned drop: claimed now, or it had been already (Twitch's list can go on saying
+  /// a claimed drop isn't, for a while).
+  @discardableResult
+  func claimDrop(instanceID: String, headers: [String: String]) async throws -> DropClaim {
     let data = try await mutate(
       Community.persisted("DropsPage_ClaimDropRewards", Community.claimDropHash, ["input": ["dropInstanceID": instanceID]]), headers: headers)
     let payload = data["claimDropRewards"]
-    if let status = payload["status"].string, !["ELIGIBLE_FOR_ALL", "DROP_INSTANCE_ALREADY_CLAIMED"].contains(status) {
-      throw CommunityError.refused(status)
-    }
     if payload.isNull { throw CommunityError.refused("NOT_CLAIMED") }
+    switch payload["status"].string {
+    case "DROP_INSTANCE_ALREADY_CLAIMED": return .alreadyClaimed
+    case "ELIGIBLE_FOR_ALL", nil: return .claimed
+    case let status?: throw CommunityError.refused(status)
+    }
   }
 }

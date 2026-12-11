@@ -1653,6 +1653,20 @@ func testCommunity() {
   check(campaigns.count == 1 && campaigns.first?.game == "Rust" && campaigns.first?.drops.count == 2, "drops: the campaign")
   check(campaigns.first?.drops.first?.claimable == true && campaigns.first?.drops.last?.claimable == false, "drops: which can be claimed")
   check(campaigns.first?.drops.last?.progress == 0.25, "drops: progress")
+  // A claim ID handed out before the minutes are in isn't claimable yet; a claimed one reads as
+  // fully watched (Twitch's minutes for claimed drops can be off); one waiting on another says so.
+  let early = DropCampaign.parseInventory(JSONValue([
+    "currentUser": ["inventory": ["dropCampaignsInProgress": [[
+      "id": "c2", "timeBasedDrops": [
+        ["id": "e1", "requiredMinutesWatched": 60, "self": ["currentMinutesWatched": 20, "dropInstanceID": "inst-e1", "isClaimed": false]],
+        ["id": "e2", "requiredMinutesWatched": 60, "self": ["currentMinutesWatched": 3, "dropInstanceID": "inst-e2", "isClaimed": true]],
+        ["id": "e3", "requiredMinutesWatched": 90, "self": ["currentMinutesWatched": 0, "isClaimed": false, "hasPreconditionsMet": false]],
+      ],
+    ]]]],
+  ] as [String: Any])).first?.drops ?? []
+  check(early.count == 3 && !early[0].claimable, "drops: a claim ID before the minutes are in isn't claimable")
+  check(early.count == 3 && early[1].claimed && early[1].progress == 1, "drops: claimed reads as fully watched")
+  check(early.count == 3 && !early[2].counting && early[0].counting, "drops: waiting on something first")
   let predictionData = JSONValue([
     "channel": ["id": "1", "activePredictionEvents": [[
       "id": "e1", "title": "Win?", "status": "ACTIVE", "predictionWindowSeconds": 120, "createdAt": "2026-01-01T00:00:00Z",
