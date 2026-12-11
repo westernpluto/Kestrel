@@ -213,6 +213,13 @@ struct DropCampaign: Identifiable, Equatable, Sendable {
   var endsAt: Date?
   var drops: [TimedDrop]
 
+  /// Worth showing: still running, or over with an earned drop not yet claimed. (Twitch's
+  /// inventory goes on listing campaigns with progress for a while after they end.)
+  func isCurrent(now: Date = Date()) -> Bool {
+    guard let endsAt, endsAt <= now else { return true }
+    return drops.contains(where: \.claimable)
+  }
+
   /// Reads the `Inventory` answer (its `data`): the campaigns in progress.
   static func parseInventory(_ data: JSONValue) -> [DropCampaign] {
     data["currentUser"]["inventory"]["dropCampaignsInProgress"].array.compactMap { c in

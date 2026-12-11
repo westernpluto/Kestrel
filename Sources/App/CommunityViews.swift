@@ -187,7 +187,7 @@ final class CommunityModel: ObservableObject {
   /// The campaigns in progress this channel counts toward: for the game it's streaming, or holding
   /// the drop Twitch says is being earned here.
   var dropCampaigns: [DropCampaign] {
-    DropsWatcher.shared.campaigns.filter { campaign in
+    DropsWatcher.shared.current.filter { campaign in
       if let session = dropSession, campaign.drops.contains(where: { $0.id == session.dropID }) { return true }
       guard let game = gameName ?? dropSession?.gameName, !game.isEmpty else { return false }
       return campaign.game.caseInsensitiveCompare(game) == .orderedSame
@@ -656,6 +656,8 @@ struct RewardTextAlert: View, Equatable {
 final class DropsWatcher: ObservableObject {
   static let shared = DropsWatcher()
   @Published private(set) var campaigns: [DropCampaign] = []
+  /// The campaigns to show: ended ones left out (unless there's something in them to claim).
+  var current: [DropCampaign] { campaigns.filter { $0.isCurrent() } }
   /// Every active campaign (Twitch's dashboard), started or not.
   @Published private(set) var available: [DropDashboardCampaign] = []
   /// The campaigns picked to farm (see DropFarmer), kept across launches.
@@ -845,7 +847,7 @@ struct DropsView: View {
     for c in watcher.available {
       byID[c.id] = CampaignItem(id: c.id, name: c.name, game: c.game, endsAt: c.endsAt, imageURL: nil, drops: nil, accountConnected: c.accountConnected)
     }
-    for c in watcher.campaigns {
+    for c in watcher.current {
       let linked = byID[c.id]?.accountConnected ?? true
       byID[c.id] = CampaignItem(id: c.id, name: c.name, game: c.game, endsAt: c.endsAt, imageURL: c.imageURL, drops: c.drops, accountConnected: linked)
     }

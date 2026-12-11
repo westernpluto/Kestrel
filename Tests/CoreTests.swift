@@ -1597,6 +1597,21 @@ func testMasterWarm() {
 /// captured; a poll and an inventory as Twitch shapes them).
 func testCommunity() {
   do {
+    let now = Date(timeIntervalSince1970: 2_000_000)
+    func drop(_ watched: Int, claimed: Bool = false) -> DropCampaign.TimedDrop {
+      DropCampaign.TimedDrop(id: "d\(watched)", name: "", reward: "", rewardImageURL: nil, minutesRequired: 60, minutesWatched: watched,
+        instanceID: "i\(watched)", claimed: claimed, endsAt: nil)
+    }
+    let ended = DropCampaign(id: "e", name: "", game: "G", imageURL: nil, endsAt: now.addingTimeInterval(-60), drops: [drop(30), drop(60, claimed: true)])
+    check(!ended.isCurrent(now: now), "drops: an ended campaign isn't shown")
+    var unclaimed = ended
+    unclaimed.drops.append(drop(60))
+    check(unclaimed.isCurrent(now: now), "drops: an ended campaign with a drop to claim is")
+    var running = ended
+    running.endsAt = now.addingTimeInterval(60)
+    check(running.isCurrent(now: now), "drops: a running campaign is")
+  }
+  do {
     let now = Date(timeIntervalSince1970: 1_000_000)
     func c(_ id: String, _ game: String, linked: Bool = true) -> DropDashboardCampaign {
       DropDashboardCampaign(id: id, name: id, game: game, gameSlug: nil, endsAt: now.addingTimeInterval(86_400), accountConnected: linked)
