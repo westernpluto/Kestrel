@@ -508,23 +508,45 @@ extension TwitchAPI {
     return data["game"]["streams"]["edges"].array.compactMap { $0["node"]["broadcaster"]["login"].string }
   }
 
-  /// "Watches" a channel for drops the way Twitch counts them: the stream's lowest quality asked
-  /// for with the account's session, and its newest segment touched (not downloaded). False when
-  /// the channel isn't live. (As drop farmers do it; done every 20 s or so.)
-  func dropWatchPing(login: String, http client: HTTPClient) async -> Bool {
-    guard let token = try? await streamToken(login: login, playerType: "site", platform: "web") else { return false }
+  /// How a drop "watch" went.
+  enum DropWatch: Equatable, Sendable {
+    /// Done the way Twitch counts it, for the signed-in account.
+    case watched
+    /// The channel isn't live.
+    case offline
+    /// Not counted (why, in a few words): the token wasn't the account's, or Twitch refused.
+    case notCounted(String)
+  }
+
+  /// "Watches" a channel for drops the way Twitch counts them: a signed-in token, the stream's
+  /// lowest quality asked for, and every segment in its playlist touched (HEAD, nothing
+  /// downloaded). As drop farmers do it; done every 20 s.
+  func dropWatchPing(login: String, http client: HTTPClient) async -> DropWatch {
+    let token: PlaybackToken
+    do {
+      token = try await signedInStreamToken(login: login)
+    } catch {
+      return .notCounted("Twitch wouldn't give a signed-in stream token (\(error.localizedDescription))")
+    }
+    if token.info?.signedIn == false { return .notCounted("Twitch gave a stream token that isn't your account's") }
     let masterURL = Usher.live(login: login, token: token, codecs: "h264", lowLatency: false)
-    guard let (master, response) = try? await client.data(for: URLRequest(url: masterURL)), response.statusCode == 200 else { return false }
+    guard let (master, response) = try? await client.data(for: URLRequest(url: masterURL)) else { return .notCounted("no answer from Twitch") }
+    guard response.statusCode == 200 else { return response.statusCode == 404 ? .offline : .notCounted("stream refused (\(response.statusCode))") }
     let variants = HLSMaster.parse(String(decoding: master, as: UTF8.self), base: masterURL).variants.filter { !$0.isAudioOnly }
-    guard let lowest = variants.min(by: { $0.bandwidth < $1.bandwidth }), let mediaURL = URL(string: lowest.uri),
-      let (media, mediaResponse) = try? await client.data(for: URLRequest(url: mediaURL)), mediaResponse.statusCode == 200
-    else { return false }
-    let playlist = HLSMediaPlaylist.parse(String(decoding: media, as: UTF8.self), base: mediaURL)
-    guard let newest = playlist.regularSegments.last, let segmentURL = URL(string: newest.uri) else { return false }
-    var head = URLRequest(url: segmentURL)
-    head.httpMethod = "HEAD"
-    guard let (_, headResponse) = try? await client.data(for: head) else { return false }
-    return headResponse.statusCode == 200
+    guard let lowest = variants.min(by: { $0.bandwidth < $1.bandwidth }), let mediaURL = URL(string: lowest.uri) else { return .offline }
+    var mediaRequest = URLRequest(url: mediaURL)
+    mediaRequest.setValue("close", forHTTPHeaderField: "Connection")
+    guard let (media, mediaResponse) = try? await client.data(for: mediaRequest) else { return .notCounted("no answer from Twitch") }
+    guard mediaResponse.statusCode == 200 else { return mediaResponse.statusCode == 404 ? .offline : .notCounted("playlist refused (\(mediaResponse.statusCode))") }
+    let segments = HLSMediaPlaylist.parse(String(decoding: media, as: UTF8.self), base: mediaURL).regularSegments.compactMap { URL(string: $0.uri) }
+    guard !segments.isEmpty else { return .offline }
+    for url in segments {
+      var head = URLRequest(url: url)
+      head.httpMethod = "HEAD"
+      guard let (_, headResponse) = try? await client.data(for: head) else { return .notCounted("no answer from Twitch") }
+      guard headResponse.statusCode == 200 else { return .notCounted("segment refused (\(headResponse.statusCode))") }
+    }
+    return .watched
   }
 
   /// Claims an earned drop: claimed now, or it had been already (Twitch's list can go on saying

@@ -949,6 +949,8 @@ final class DropFarmer: ObservableObject {
   @Published private(set) var state: State = .off
   /// The drop being earned on the channel farmed (as Twitch reports it).
   @Published private(set) var progress: DropSession?
+  /// Why watching the channel farmed isn't counting, when it isn't.
+  @Published private(set) var problem: String?
 
   private var loop: Task<Void, Never>?
   /// Campaigns passed over for now (no live channel, or no progress), forgotten every hour.
@@ -983,6 +985,7 @@ final class DropFarmer: ObservableObject {
     loop = nil
     state = .off
     progress = nil
+    problem = nil
     ActivityLog.shared.add("Drops: farming stopped")
     AutoRecorder.shared.updateKeepAlive()
   }
@@ -1073,9 +1076,15 @@ final class DropFarmer: ObservableObject {
         lastMinutes = nil
         stale = 0
       }
-      guard await TwitchAPI.shared.dropWatchPing(login: channel.login, http: http) else {
+      switch await TwitchAPI.shared.dropWatchPing(login: channel.login, http: http) {
+      case .watched:
+        problem = nil
+      case .offline:
         ActivityLog.shared.add("Drops: \(channel.login) isn't live any more; finding another channel")
         return
+      case .notCounted(let why):
+        if problem != why { ActivityLog.shared.add("Drops: watching \(channel.login) isn't counting: \(why)") }
+        problem = why
       }
       tick += 1
       // Every 5 minutes: is it counting, and is anything earned?
@@ -1130,6 +1139,9 @@ struct DropFarmSection: View {
         VStack(alignment: .leading, spacing: 4) {
           Label("Farming \(campaign)", systemImage: "leaf.fill").font(.subheadline.weight(.semibold))
           Text("\(game) · watching \(channel) in the background").font(.caption).foregroundColor(.secondary)
+          if let problem = farmer.problem {
+            Text("Not counting: \(problem)").font(.caption2).foregroundColor(.orange)
+          }
           if let progress = farmer.progress, progress.minutesRequired > 0 {
             ProgressView(value: Double(progress.minutesWatched), total: Double(progress.minutesRequired)).tint(.accentTeal)
             Text("\(progress.minutesWatched) of \(progress.minutesRequired) min toward the next drop").font(.caption2).foregroundColor(.secondary)

@@ -588,6 +588,18 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
   private let tokenLock = NSLock()
   private var recentTokens: [String: (token: PlaybackToken, until: Date)] = [:]
 
+  /// A signed-in token asked for straight from Twitch: never through the user's proxy (which can
+  /// hand back a token that isn't the account's), never falling back to anonymous. For drops,
+  /// where watching only counts for the account the token is for. Kept a few minutes.
+  func signedInStreamToken(login: String) async throws -> PlaybackToken {
+    guard let user = TwitchAuth.shared.session?.login else { throw TwitchAPIError.noToken }
+    let key = ["drops", login.lowercased(), user].joined(separator: "|")
+    if let cached = recentToken(key) { return cached }
+    let token = try await playbackToken(login: login, vodID: nil, playerType: "site", platform: "web", anonymous: false, through: .some(nil))
+    keepToken(token, key)
+    return token
+  }
+
   /// A token asked for anonymously through `client` (nil: straight, without the user's proxy): for
   /// checking what Twitch sees through a proxy (the address it came from, whether ads would show).
   func probeToken(login: String, through client: HTTPClient?) async throws -> PlaybackToken {
