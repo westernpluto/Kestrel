@@ -154,12 +154,73 @@ jobs:
           name: Kestrel-apk
           path: android/Kestrel.apk
 
+  # Windows 10/11: the desktop app (windows/), with libVLC for video packed inside, as an installer
+  # and as a folder to run without installing.
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        run: echo "BUILD_NUMBER=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: VLC
+        # VLC 3.0.21 from VideoLAN, checked against its published SHA-256. Only libVLC and the
+        # plugins for playing go in (no VLC interface, streaming out or visualizers).
+        run: |
+          TEMP_DIR="$(cygpath -u "$RUNNER_TEMP")"
+          curl -sSfL -o "$TEMP_DIR/vlc.zip" https://download.videolan.org/pub/videolan/vlc/3.0.21/win64/vlc-3.0.21-win64.zip
+          echo "a0b7ec02b50adf6417eed014fb8df50af39690505a4225b85b3dc2ed17d14843  $TEMP_DIR/vlc.zip" | sha256sum -c -
+          unzip -q "$TEMP_DIR/vlc.zip" -d "$TEMP_DIR/vlc"
+          SRC="$TEMP_DIR/vlc/vlc-3.0.21"
+          DEST=resources/windows/vlc
+          mkdir -p "$DEST"
+          cp "$SRC/libvlc.dll" "$SRC/libvlccore.dll" "$SRC/COPYING.txt" "$DEST/"
+          cp -r "$SRC/plugins" "$DEST/"
+          rm -rf "$DEST/plugins/"{gui,stream_out,access_output,visualization,video_splitter,control,services_discovery,lua}
+          # The plugin list, made now so the first video starts without VLC scanning every plugin.
+          "$SRC/vlc-cache-gen.exe" "$DEST/plugins" || echo "::warning::vlc-cache-gen failed; VLC scans its plugins on the first start instead"
+          du -sh "$DEST"
+
+      - name: Build
+        run: gradle packageMsi createDistributable --no-daemon --stacktrace
+
+      - name: Name the files
+        run: |
+          cp build/compose/binaries/main/msi/Kestrel-*.msi Kestrel-Windows.msi
+          (cd build/compose/binaries/main/app && 7z a -tzip -mx=7 "$GITHUB_WORKSPACE/windows/Kestrel-Windows-portable.zip" Kestrel > /dev/null)
+          ls -la Kestrel-Windows.msi Kestrel-Windows-portable.zip
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kestrel-windows
+          path: |
+            windows/Kestrel-Windows.msi
+            windows/Kestrel-Windows-portable.zip
+
   # A release (a v* tag, or Run workflow with "Publish this build as a GitHub release"): the three
   # builds attached to a GitHub release with notes on what changed since the last one, so they're
   # on the repository's Releases page instead of buried in a run's artifacts (which expire).
   release:
-    needs: [build-ios, build-android, core-tests]
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.release == true
+    needs: [build-ios, build-android, core-tests, build-windows]
+    # (Without the Windows build if that one failed: the phone apps still go out.)
+    if: >-
+      !cancelled() && (startsWith(github.ref, 'refs/tags/v') || inputs.release == true) &&
+      needs.build-ios.result == 'success' && needs.build-android.result == 'success' && needs.core-tests.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -186,6 +247,10 @@ jobs:
           cp artifacts/Kestrel-ipa/Kestrel.ipa "dist/Kestrel-$VERSION.ipa"
           cp artifacts/Kestrel-tv-ipa/Kestrel-tv.ipa "dist/Kestrel-TV-$VERSION.ipa"
           cp artifacts/Kestrel-apk/Kestrel.apk "dist/Kestrel-$VERSION.apk"
+          if [ -f artifacts/Kestrel-windows/Kestrel-Windows.msi ]; then
+            cp artifacts/Kestrel-windows/Kestrel-Windows.msi "dist/Kestrel-$VERSION-Windows.msi"
+            cp artifacts/Kestrel-windows/Kestrel-Windows-portable.zip "dist/Kestrel-$VERSION-Windows-portable.zip"
+          fi
           # What changed: the commits since the previous release's tag (or the last 30).
           PREVIOUS="$(git tag --list 'v*' --sort=-creatordate | grep -vx "$TAG" | head -1 || true)"
           if [ -n "$PREVIOUS" ]; then RANGE="$PREVIOUS..$GITHUB_SHA"; else RANGE="-30 $GITHUB_SHA"; fi
@@ -197,6 +262,10 @@ jobs:
             echo "| \`Kestrel-$VERSION.ipa\` | iPhone and iPad (iOS 16+): sideload with SideStore, AltStore, Feather or TrollStore |"
             echo "| \`Kestrel-TV-$VERSION.ipa\` | Apple TV: sideload the same way |"
             echo "| \`Kestrel-$VERSION.apk\` | Android 8.0+: open it on the phone to install |"
+            if [ -f "dist/Kestrel-$VERSION-Windows.msi" ]; then
+              echo "| \`Kestrel-$VERSION-Windows.msi\` | Windows 10 and 11 (64-bit): run it to install |"
+              echo "| \`Kestrel-$VERSION-Windows-portable.zip\` | Windows without installing: unzip, run \`Kestrel.exe\` |"
+            fi
             echo
             echo "## What's new"
             echo
@@ -224,8 +293,11 @@ jobs:
   # once and the app updates from it:
   #   https://github.com/<owner>/<repo>/releases/download/testing-latest/source.json
   testing-latest:
-    needs: [build-ios, build-android, core-tests]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/testing'
+    needs: [build-ios, build-android, core-tests, build-windows]
+    # (Without the Windows build if that one failed: the phone apps still go out.)
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/testing' &&
+      needs.build-ios.result == 'success' && needs.build-android.result == 'success' && needs.core-tests.result == 'success'
     runs-on: ubuntu-latest
     concurrency:
       group: testing-latest
@@ -246,6 +318,10 @@ jobs:
           cp artifacts/Kestrel-ipa/Kestrel.ipa dist/Kestrel.ipa
           cp artifacts/Kestrel-tv-ipa/Kestrel-tv.ipa dist/Kestrel-TV.ipa
           cp artifacts/Kestrel-apk/Kestrel.apk dist/Kestrel.apk
+          if [ -f artifacts/Kestrel-windows/Kestrel-Windows.msi ]; then
+            cp artifacts/Kestrel-windows/Kestrel-Windows.msi dist/Kestrel-Windows.msi
+            cp artifacts/Kestrel-windows/Kestrel-Windows-portable.zip dist/Kestrel-Windows-portable.zip
+          fi
           git log -1 --format='%s%n%n%b' "$GITHUB_SHA" | grep -v -e '^Co-Authored-By:' -e '^Claude-Session:' > notes.txt
           python3 .github/altstore-source.py "$VERSION" "$GITHUB_RUN_NUMBER" dist/Kestrel.ipa \
             "https://github.com/$GITHUB_REPOSITORY/releases/download/testing-latest/Kestrel.ipa" notes.txt dist/source.json
@@ -259,6 +335,10 @@ jobs:
             echo "| \`Kestrel.ipa\` | iPhone and iPad (iOS 16+) |"
             echo "| \`Kestrel-TV.ipa\` | Apple TV |"
             echo "| \`Kestrel.apk\` | Android 8.0+ |"
+            if [ -f dist/Kestrel-Windows.msi ]; then
+              echo "| \`Kestrel-Windows.msi\` | Windows 10 and 11 (64-bit): run it to install |"
+              echo "| \`Kestrel-Windows-portable.zip\` | Windows without installing: unzip, run \`Kestrel.exe\` |"
+            fi
             echo
             echo "## This build"
             echo

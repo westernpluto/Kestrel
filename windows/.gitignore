@@ -1,0 +1,5 @@
+.gradle/
+build/
+.kotlin/
+# libVLC, unpacked here by CI (never committed)
+resources/windows/vlc/
