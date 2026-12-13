@@ -184,7 +184,7 @@ jobs:
           TEMP_DIR="$(cygpath -u "$RUNNER_TEMP")"
           curl -sSfL -o "$TEMP_DIR/vlc.zip" https://download.videolan.org/pub/videolan/vlc/3.0.21/win64/vlc-3.0.21-win64.zip
           echo "a0b7ec02b50adf6417eed014fb8df50af39690505a4225b85b3dc2ed17d14843  $TEMP_DIR/vlc.zip" | sha256sum -c -
-          unzip -q "$TEMP_DIR/vlc.zip" -d "$TEMP_DIR/vlc"
+          7z x -y -o"$(cygpath -w "$TEMP_DIR/vlc")" "$(cygpath -w "$TEMP_DIR/vlc.zip")" > /dev/null
           SRC="$TEMP_DIR/vlc/vlc-3.0.21"
           DEST=resources/windows/vlc
           mkdir -p "$DEST"
