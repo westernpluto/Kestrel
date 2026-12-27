@@ -15,6 +15,9 @@ import Foundation
 
 var checks = 0
 var failures = 0
+// (Once, before anything runs: a test's last requests can still be reading them when the next begins.)
+AdFreeProxy.trusted.append("weaver.test")
+AdFreeProxy.extraRelays = ["relay.test"]
 func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String = "", file: String = #file, line: Int = #line) {
   checks += 1
   if !condition() {
@@ -308,15 +311,6 @@ func testAnnexBSplitter() {
   check(same, "NAL splitter matches the plain one over \(samples.count) samples")
 }
 
-func testAdsSeenInCopies() {
-  AdsSeenInCopies.reset()
-  let start = Date(timeIntervalSince1970: 1_800_000_000)
-  AdsSeenInCopies.note("proxy:as.luminous.dev", at: start)
-  check(AdsSeenInCopies.recent(now: start.addingTimeInterval(60)) == ["proxy:as.luminous.dev"], "copy with ads remembered")
-  check(AdsSeenInCopies.recent(now: start.addingTimeInterval(31 * 60)).isEmpty, "forgotten after half an hour")
-  AdsSeenInCopies.reset()
-}
-
 /// A segment cut short part-way through a picture frame: flushed for a cut, that half frame is
 /// left out (it didn't decode, -12909, and smeared the picture); every whole frame is kept.
 func testCutSegmentDropsPartialFrame() {
@@ -433,60 +427,6 @@ func testAdSeamsOnRealSegments() {
   check(timeline.unmarkedSeams == 2, "back from the ad is a jump too (\(timeline.unmarkedSeams))")
 }
 
-/// The ad cover's decision over a break, on a made-up clock: an ad starting is covered from its
-/// first frame before the playlist marks it, the return to the stream isn't held up, a second ad
-/// right after the first is caught the same way, and a jump that turns out not to be an ad lifts.
-func testAdCoveringScenarios() {
-  let t0 = Date(timeIntervalSince1970: 1_800_000_000)
-  func playlist(_ ads: [(start: Double, length: Double)], liveUntil: Double, adAtEdge: Bool) -> HLSMediaPlaylist {
-    // Two-second segments from t0, ad ones titled as Twitch titles them.
-    var lines = ["#EXTM3U", "#EXT-X-MEDIA-SEQUENCE:1"]
-    var t = 0.0
-    while t < liveUntil {
-      let isAd = ads.contains { t >= $0.start && t < $0.start + $0.length }
-      lines.append("#EXT-X-PROGRAM-DATE-TIME:\(HLSDate.format(t0.addingTimeInterval(t)))")
-      lines.append("#EXTINF:2.000,\(isAd ? "Amazon|1" : "live")")
-      lines.append("https://x.test/\(Int(t)).ts")
-      t += 2
-    }
-    if adAtEdge, let last = ads.last {
-      lines.append("#EXT-X-PROGRAM-DATE-TIME:\(HLSDate.format(t0.addingTimeInterval(t)))")
-      lines.append("#EXTINF:2.000,Amazon|1")
-      lines.append("https://x.test/edge\(Int(last.start)).ts")
-    }
-    return HLSMediaPlaylist.parse(lines.joined(separator: "\n"), base: nil)
-  }
-  func at(_ s: Double) -> Date { t0.addingTimeInterval(s) }
-  var ads = AdTimeline()
-  // 1. The stream until 20 s; the player (1.3 s behind) notices a jump at 20 s while unpacking,
-  // 1 s before showing it; the playlist doesn't mark it yet.
-  ads.update(with: playlist([], liveUntil: 20, adAtEdge: false), now: at(19))
-  let first = (date: at(20), noticed: at(19))
-  check(!AdCovering.covered(playing: at(19.5), now: at(19.5), ads: ads, seam: first), "stream before the ad shows")
-  check(AdCovering.covered(playing: at(20), now: at(20), ads: ads, seam: first), "ad's first frame covered before it's marked")
-  check(AdCovering.covered(playing: at(21.5), now: at(21.5), ads: ads, seam: first), "ad still covered, still unmarked")
-  // The playlist marks the ad (20-50 s) while it runs: covered by its marks past the suspicion.
-  ads.update(with: playlist([(20, 30)], liveUntil: 24, adAtEdge: true), now: at(23))
-  check(AdCovering.covered(playing: at(30), now: at(30), ads: ads, seam: first), "marked ad covered")
-  // 2. Back to the stream at 50 s: a jump too, noticed at 49 s; the break closed in the playlist.
-  ads.update(with: playlist([(20, 30)], liveUntil: 54, adAtEdge: false), now: at(53))
-  let back = (date: at(50), noticed: at(49))
-  check(AdCovering.covered(playing: at(49.5), now: at(49.5), ads: ads, seam: back), "ad's last moment covered")
-  check(!AdCovering.covered(playing: at(50.6), now: at(50.6), ads: ads, seam: back), "stream shows straight after the ad")
-  // 3. A second ad at 52 s, a moment after the stream came back: noticed at 51 s, not yet marked.
-  let second = (date: at(52), noticed: at(51))
-  check(!AdCovering.covered(playing: at(51.2), now: at(51.2), ads: ads, seam: second), "stream between the ads shows")
-  check(AdCovering.covered(playing: at(52), now: at(52), ads: ads, seam: second), "second ad covered from its first frame")
-  check(AdCovering.covered(playing: at(54.5), now: at(54.5), ads: ads, seam: second), "second ad covered until marked")
-  // 4. A jump that isn't an ad (the playlist never marks one): covered at most four seconds.
-  let stray = (date: at(80), noticed: at(79))
-  ads.update(with: playlist([(20, 30)], liveUntil: 90, adAtEdge: false), now: at(89))
-  check(AdCovering.covered(playing: at(80.5), now: at(80.5), ads: ads, seam: stray), "an unmarked jump covered meanwhile")
-  check(!AdCovering.covered(playing: at(83.2), now: at(83.2), ads: ads, seam: stray), "lifted once nothing marks it an ad")
-  // Paused before an ad that was noticed ahead: the paused frame isn't covered.
-  check(!AdCovering.covered(playing: at(18), now: at(25), ads: ads, seam: first), "paused frame before a jump stays uncovered")
-}
-
 /// Emote lists shown as each comes: what's in so far after every one, the channel's 7TV winning a
 /// name clash, and an empty or missing list passing nothing on.
 func testEmoteListsAsTheyCome() {
@@ -591,9 +531,6 @@ func testMasterParsing() {
     "#EXTM3U\n#EXT-X-TARGETDURATION:-1\n#EXT-X-PROGRAM-DATE-TIME:2026-11-17T13:23:25.144Z\n#EXTINF:-2.000,Amazon|1\nhttps://x.test/a.ts\n#EXTINF:nan,live\nhttps://x.test/b.ts\n",
     base: nil)
   check(damaged.segments.map(\.duration) == [2, 2] && damaged.targetDuration == 6, "damaged lengths \(damaged.segments.map(\.duration))")
-  var damagedAds = AdTimeline()
-  damagedAds.update(with: damaged)
-  check(damagedAds.ranges.count <= 1, "damaged ad segment kept sane")
   // The local server's request parsing: a bare "=" in the query is skipped (it crashed).
   let odd = LocalHTTPServer.parse(Data("GET /live/x/index.m3u8?a=1&=&b HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".utf8))
   check(odd?.query["a"] == "1" && odd?.query["b"] == "", "odd query parsed \(String(describing: odd?.query))")
@@ -806,62 +743,6 @@ func testFrameGrid() {
   var odd = FrameGrid()
   for i in 0..<100 { odd.learn(decodeTime: Int64(i) * 2200) }
   check(odd.nominal == nil && odd.snap(12345) == 12345, "unknown rate untouched")
-}
-
-func testAdTimeline() {
-  let fake = FakeTwitch()
-  var ads = AdTimeline()
-  fake.liveIndex = 30
-  ads.update(with: HLSMediaPlaylist.parse(fake.mediaPlaylist(tag: "t", ads: 0..<0), base: nil), now: fake.pdt(31))
-  check(!ads.isActive && !ads.covers(fake.pdt(29)), "clean: nothing covered")
-  // Stitched break starts at 29: covered from there on while it lasts.
-  ads.update(with: HLSMediaPlaylist.parse(fake.mediaPlaylist(tag: "t", ads: 29..<33), base: nil), now: fake.pdt(31))
-  check(ads.isActive && ads.covers(fake.pdt(29).addingTimeInterval(1)) && ads.covers(fake.pdt(40)), "open break covered")
-  check(!ads.covers(fake.pdt(27)), "content before the break")
-  // Break over: only its own time range stays covered, so a player a few seconds behind still hides it.
-  fake.liveIndex = 36
-  ads.update(with: HLSMediaPlaylist.parse(fake.mediaPlaylist(tag: "t", ads: 29..<33), base: nil), now: fake.pdt(37))
-  check(!ads.isActive, "break ended")
-  check(ads.covers(fake.pdt(30)) && ads.covers(fake.pdt(32).addingTimeInterval(1.9)), "past break range kept")
-  check(!ads.covers(fake.pdt(34)) && !ads.covers(fake.pdt(28)), "content around the break")
-  // Client-side break: marker only.
-  ads.update(with: HLSMediaPlaylist.parse(fake.mediaPlaylist(tag: "t", ads: 35..<45, markersOnly: true), base: nil), now: fake.pdt(37))
-  check(ads.markerActive && !ads.isActive && !ads.covers(fake.pdt(36)), "client-side break: nothing to hide")
-  // The covered break's planned end (Twitch's DATERANGE: start plus length), for its countdown.
-  var planned = AdTimeline()
-  let start = Date(timeIntervalSince1970: 1_800_000_000)
-  let stamp = HLSDate.format(start)
-  let text = """
-    #EXTM3U
-    #EXT-X-MEDIA-SEQUENCE:10
-    #EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="\(stamp)",DURATION=30.235
-    #EXT-X-PROGRAM-DATE-TIME:\(stamp)
-    #EXTINF:2.000,Amazon|1
-    https://ad.test/1.ts
-    """
-  planned.update(with: HLSMediaPlaylist.parse(text, base: nil), now: start.addingTimeInterval(1))
-  let end = planned.plannedEnd(for: start.addingTimeInterval(5))
-  check(end.map { abs($0.timeIntervalSince(start) - 30.235) < 0.01 } ?? false, "planned break end \(String(describing: end))")
-  check(planned.plannedStart(for: start.addingTimeInterval(5)) == start, "planned break start")
-  check(planned.plannedEnd(for: start.addingTimeInterval(40)) == nil, "no planned break after it")
-  // While the break runs at the live edge, the countdown aims at the planned end; once it's over,
-  // at where its ads really ended.
-  check(planned.breakEnd(for: start.addingTimeInterval(1)).map { abs($0.timeIntervalSince(start) - 30.235) < 0.01 } ?? false, "open break: planned end")
-  let over = """
-    #EXTM3U
-    #EXT-X-MEDIA-SEQUENCE:10
-    #EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="\(stamp)",DURATION=30.235
-    #EXT-X-PROGRAM-DATE-TIME:\(stamp)
-    #EXTINF:2.000,Amazon|1
-    https://ad.test/1.ts
-    #EXT-X-PROGRAM-DATE-TIME:\(HLSDate.format(start.addingTimeInterval(2)))
-    #EXTINF:2.000,live
-    https://live.test/2.ts
-    """
-  planned.update(with: HLSMediaPlaylist.parse(over, base: nil), now: start.addingTimeInterval(5))
-  check(planned.breakEnd(for: start.addingTimeInterval(1)).map { abs($0.timeIntervalSince(start) - 2) < 0.01 } ?? false,
-    "closed break: real end \(String(describing: planned.breakEnd(for: start.addingTimeInterval(1))))")
-  check(planned.breakStart(for: start.addingTimeInterval(1)) == start, "break start")
 }
 
 func testTimelineAndRender() {
@@ -1311,34 +1192,6 @@ final class CountingClient: HTTPClient, @unchecked Sendable {
   }
 }
 
-func testCopyLinedUp() {
-  // An ad-free copy from another server, numbered differently: renumbered to Twitch's own numbers
-  // for the same moments, matched by program date-time.
-  func playlist(sequence: Int, firstAt: TimeInterval, count: Int) -> (text: String, playlist: HLSMediaPlaylist) {
-    var lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:2", "#EXT-X-MEDIA-SEQUENCE:\(sequence)"]
-    for i in 0..<count {
-      lines.append("#EXT-X-PROGRAM-DATE-TIME:" + HLSDate.format(Date(timeIntervalSince1970: firstAt + Double(i) * 2)))
-      lines.append("#EXTINF:2.000,live")
-      lines.append("https://edge.test/s\(sequence + i).ts")
-    }
-    let text = lines.joined(separator: "\n")
-    return (text, HLSMediaPlaylist.parse(text, base: nil))
-  }
-  let main = playlist(sequence: 1000, firstAt: 1_000_000, count: 10)
-  // Its own numbering, and its window three segments later.
-  let copy = playlist(sequence: 5000, firstAt: 1_000_006, count: 10)
-  let offset = LowLatencySession.sequenceOffset(copy: copy.playlist, main: main.playlist)
-  check(offset == 1003 - 5000, "offset \(String(describing: offset))")
-  let renumbered = HLSMediaPlaylist.parse(LowLatencySession.renumber(copy.text, from: 5000, to: 5000 + (offset ?? 0)), base: nil)
-  check(renumbered.mediaSequence == 1003, "copy now numbered as Twitch's: \(renumbered.mediaSequence)")
-  // No moment in common: worked out from the time between the newest of each.
-  let later = playlist(sequence: 7, firstAt: 1_000_040, count: 3)
-  check(LowLatencySession.sequenceOffset(copy: later.playlist, main: main.playlist) == 1020 - 7, "no overlap: by the time between")
-  // Already numbered alike: nothing to change.
-  let same = playlist(sequence: 1003, firstAt: 1_000_006, count: 10)
-  check(LowLatencySession.sequenceOffset(copy: same.playlist, main: main.playlist) == 0, "same numbers: offset 0")
-}
-
 func testProxyDuringAds() {
   // Your own proxy carrying the media playlists only around an ad break: straight to Twitch
   // otherwise; at the first sign of a break, asked again through the proxy at once, and through
@@ -1350,7 +1203,7 @@ func testProxyDuringAds() {
     let direct = CountingClient(fake)
     var config = LowLatencyConfig()
     config.proxyPlaylistsDuringAds = true
-    config.lowLatencyThroughAds = true
+    config.backupStreams = false
     // (Requests counted exactly: no second request beside a slow one on a busy test machine.)
     config.hedgePlaylists = false
     let session = LowLatencySession(login: "streamer", config: config, http: proxy, mediaHTTP: direct, tokens: fake, log: ActivityLog())
@@ -1397,29 +1250,44 @@ func testLowLatencySession() {
     check(master.contains("IVS-NAME=\"1080p60\"") && !master.contains("portrait"), "attributes kept, portrait gone")
     let normal = await session.mediaPlaylist(0)
     check(normal.status == 200 && normal.body.contains("#EXT-X-TWITCH-PREFETCH:https://edge.test/"), "prefetch kept: \(normal.body)")
-    fake.advance(4)  // the announced break reaches the live edge
+    fake.advance(7)  // the announced break reaches the live edge, and the stream goes on under it
     let announced = await session.mediaPlaylist(0)
-    check(!announced.body.contains("DATERANGE:ID=\"stitched"), "ad marker removed")
-    // (The Apple player's way, where an ad could be stitched in; Kestrel's player keeps it, see
-    // lowLatencyThroughAds below.)
-    check(!announced.body.contains("TWITCH-PREFETCH"), "prefetch held back while an ad is announced")
+    check(!announced.body.contains("DATERANGE"), "ad marker removed")
+    check(announced.body.contains("TWITCH-PREFETCH"), "low latency kept through it")
     check(announced.body.contains("#EXTINF:2.000,live") && announced.body.contains("https://edge.test/"), "segments kept")
     check(box.last?.state == .skipped, "client-side break shown as skipped: \(String(describing: box.last?.state))")
     let main = fake.mainToken!
     check(!announced.body.contains("edge.test/tok") || announced.body.components(separatedBy: "\n").filter { $0.hasPrefix("https://edge.test/") }.allSatisfy { $0.hasPrefix("https://edge.test/\(main)-") }, "only the main stream served")
-    fake.advance(12)  // break over
+    fake.advance(9)  // break over
     let after = await session.mediaPlaylist(0)
-    check(after.body.contains("TWITCH-PREFETCH"), "prefetch back after the break")
+    check(after.body.contains("TWITCH-PREFETCH") && box.last?.state == AdState.none, "nothing left of it after the break")
+  }
+
+  // One that will be stitched in: marked ahead, what's being made from there on is the ad already.
+  runAsync {
+    let fake = FakeTwitch()
+    fake.mainAds = 26..<34
+    var config = LowLatencyConfig()
+    config.backupStreams = false
+    let session = LowLatencySession(login: "streamer", config: config, http: fake, tokens: fake, log: ActivityLog())
+    _ = try! await session.start()
+    _ = await session.mediaPlaylist(0)
+    fake.advance(4)
+    let before = await session.mediaPlaylist(0)
+    check(before.body.contains("/25.ts") && !before.body.contains("/26.ts"), "up to the ad and no further: \(before.body)")
+    check(before.body.contains(LowLatencyPlaylist.cutTag), "said to end there")
   }
 
   // Stitched ad with an ad-free copy available: the copy's playlist is served.
   runAsync {
     let fake = FakeTwitch()
     fake.mainAds = 21..<26
-    fake.backupAds = ["site": 0..<100, "popout": 0..<100, "mobile_web": 0..<0, "embed": 0..<100]
+    fake.backupAds = ["site": 0..<100, "popout": 0..<100, "mobile_web": 0..<0, "embed": 0..<100, "autoplay": 0..<100]
     let box = UpdateBox()
     let log = ActivityLog()
-    let session = LowLatencySession(login: "streamer", config: LowLatencyConfig(), http: fake, tokens: fake, log: log) { box.add($0) }
+    var config = LowLatencyConfig()
+    config.backupPlayerTypes = ["site", "popout", "mobile_web", "embed"]
+    let session = LowLatencySession(login: "streamer", config: config, http: fake, tokens: fake, log: log) { box.add($0) }
     _ = try! await session.start()
     var adSegments = 0
     var usedBackup = false
@@ -1441,44 +1309,42 @@ func testLowLatencySession() {
     check(usedBackup && sawMainAfter, "switched to the copy and back (\(usedBackup), \(sawMainAfter))")
     check(log.messages.contains { $0.contains("Switched to ad-free copy (mobile_web") }, "\(log.messages)")
     check(box.last?.state == AdState.none, "state cleared after the break")
-    // Only the ad from before the switch is covered, not the rest of the break (the player was on
-    // the clean copy by then: covering it put "Skipping an ad" over the stream).
-    check(box.last?.ads.covers(fake.pdt(24).addingTimeInterval(1)) == false, "clean copy not covered")
   }
 
-  // A stream that opens on an ad, with an ad-free copy: the player never got any of the ad, so
-  // nothing is covered (it put "Skipping an ad" over the clean copy for a couple of seconds).
+  // A stream that opens on an ad, with an ad-free copy: played from the first answer on.
   runAsync {
     let fake = FakeTwitch()
     fake.mainAds = 0..<60
-    fake.backupAds = ["site": 0..<100, "popout": 0..<100, "mobile_web": 0..<0, "embed": 0..<100]
+    fake.backupAds = ["site": 0..<100, "popout": 0..<0, "autoplay": 0..<100]
     let box = UpdateBox()
     let session = LowLatencySession(login: "streamer", config: LowLatencyConfig(), http: fake, tokens: fake, log: ActivityLog()) { box.add($0) }
     _ = try! await session.start()
-    for _ in 0..<3 {
-      _ = await session.mediaPlaylist(0)
-      fake.advance()
-    }
-    let covered = (fake.liveIndex - 8...fake.liveIndex + 2).filter { box.last?.ads.covers(fake.pdt($0).addingTimeInterval(0.5)) == true }
-    check(covered.isEmpty, "opening ad, clean copy: nothing covered (\(covered))")
+    let first = await session.mediaPlaylist(0)
+    check(!first.body.contains("/ad-") && first.body.contains("/20.ts"), "opening ad: the copy at once \(first.body)")
+    if case .replaced = box.last?.state {} else { check(false, "said to be a copy: \(String(describing: box.last))") }
   }
 
-  // No ad-free copy: the ad goes through without prefetch, and the app is told to hide it.
+  // No ad-free copy: the ad's left out, and the app is told, with when it's over at the latest.
   runAsync {
     let fake = FakeTwitch()
     fake.mainAds = 21..<40
     fake.liveIndex = 24
     fake.adTitle = "3f0b6c2e-9d1a"
-    fake.backupAds = ["site": 0..<100, "popout": 0..<100, "mobile_web": 0..<100, "embed": 0..<100, "autoplay": 0..<100]
+    fake.backupAds = ["site": 0..<100, "popout": 0..<100, "autoplay": 0..<100]
     let box = UpdateBox()
     var config = LowLatencyConfig()
-    config.firstPollWait = 2
+    config.longestWait = 0.5
     let session = LowLatencySession(login: "streamer", config: config, http: fake, tokens: fake, log: ActivityLog()) { box.add($0) }
     _ = try! await session.start()
     let first = await session.mediaPlaylist(0)
-    check(first.body.contains("/ad-") && !first.body.contains("TWITCH-PREFETCH"), "ad served without prefetch")
-    check(box.last?.state == .covering && box.last?.ads.isActive == true, "app told to cover")
-    check(box.last?.ads.covers(fake.pdt(21).addingTimeInterval(1)) == true, "ad time range known")
+    check(!first.body.contains("/ad-") && first.status == 200, "none of the ad handed over: \(first.body)")
+    check(box.last?.state == .searching, "looking for a copy at first: \(String(describing: box.last))")
+    try? await Task.sleep(nanoseconds: 3_200_000_000)
+    _ = await session.mediaPlaylist(0)
+    check(box.last?.state == .covering && box.last?.adsUntil == fake.pdt(40), "then it's waited out: \(String(describing: box.last))")
+    fake.advance(18)  // to 42: the stream's own again
+    let back = await session.mediaPlaylist(0)
+    check(back.body.contains("/42.ts") && !back.body.contains("/ad-") && box.last?.state == AdState.none, "back after it")
   }
 
   // Upstream hiccup: the last playlist is repeated; a gone stream is passed on.
@@ -1509,12 +1375,11 @@ func testLowLatencySession() {
     seg1.mp4
     #EXT-X-TWITCH-PREFETCH:seg2.mp4
     """
-  let filtered = LowLatencyPlaylist.filter(text, base: URL(string: "https://weaver.test/a/b.m3u8"), dropPrefetch: false)
+  let filtered = LowLatencyPlaylist.filter(text, base: URL(string: "https://weaver.test/a/b.m3u8"))
   check(filtered.contains("playlist-session-1") && filtered.contains("source-2"), "non-ad markers kept")
   check(!filtered.contains("stitched") && !filtered.contains("quartile") && !filtered.contains("source-1"), "ad markers dropped: \(filtered)")
   check(filtered.contains("URI=\"https://weaver.test/a/init.mp4\"") && filtered.contains("\nhttps://weaver.test/a/seg1.mp4\n"), "URIs absolute")
   check(filtered.contains("#EXT-X-TWITCH-PREFETCH:https://weaver.test/a/seg2.mp4"), "prefetch absolute")
-  check(!LowLatencyPlaylist.filter(text, base: nil, dropPrefetch: true).contains("PREFETCH"), "prefetch dropped")
 
   // Served over the local server like any other source.
   let fake = FakeTwitch()
@@ -1548,11 +1413,19 @@ func testTokenInfo() {
 
 final class ProxyFake: HTTPClient, @unchecked Sendable {
   let twitch: FakeTwitch
-  var requested: [String] = []
+  private let lock = NSLock()
+  private var hosts: [String] = []
+  var requested: [String] {
+    lock.lock()
+    defer { lock.unlock() }
+    return hosts
+  }
   init(_ twitch: FakeTwitch) { self.twitch = twitch }
   func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     let url = request.url!
-    requested.append(url.host ?? "")
+    lock.lock()
+    hosts.append(url.host ?? "")
+    lock.unlock()
     if url.host == "down.test" { throw URLError(.timedOut) }
     if url.host == "hang.test" {
       // Never answers (until its timeout).
@@ -2412,8 +2285,8 @@ func testBetterQualityOnlyWhenSteady() {
 
 func testStreamSource() {
   // The stats say where the video comes from, not just the ad-blocking setting.
-  check(StreamRoute.twitch.source(adFreeForAdsOnly: true).hasPrefix("straight from Twitch (an ad-free server's copy only during an ad"))
-  check(StreamRoute.twitch.source(adFreeForAdsOnly: false) == "straight from Twitch (Kestrel's ad filter)")
+  check(StreamRoute.twitch.source(adFreeForAdsOnly: true).hasPrefix("straight from Twitch (a copy through an ad-free server only during an ad"))
+  check(StreamRoute.twitch.source(adFreeForAdsOnly: false) == "straight from Twitch")
   check(StreamRoute.twitchAdFree("subscribed").source(adFreeForAdsOnly: true) == "straight from Twitch, no ads (subscribed)")
   check(StreamRoute.adFreeServer("proxy.test").source(adFreeForAdsOnly: true) == "ad-free server proxy.test")
 }
@@ -2448,45 +2321,6 @@ func testGifMemory() {
   // Saved and read back.
   let data = try! JSONEncoder().encode(memory)
   check(try! JSONDecoder().decode(GifMemory.self, from: data) == memory, "round trip")
-}
-
-func testLowLatencyThroughAds() {
-  // Kestrel's own player: low latency kept through an announced break (holding the segment being
-  // made back stalled it at every break)...
-  runAsync {
-    let fake = FakeTwitch()
-    fake.mainMarkers = 26..<34
-    var config = LowLatencyConfig()
-    config.lowLatencyThroughAds = true
-    let box = UpdateBox()
-    let session = LowLatencySession(login: "streamer", config: config, http: fake, tokens: fake, log: ActivityLog()) { box.add($0) }
-    _ = try! await session.start()
-    _ = await session.mediaPlaylist(0)
-    fake.advance(4)
-    let announced = await session.mediaPlaylist(0)
-    check(announced.body.contains("TWITCH-PREFETCH"), "prefetch kept through an announced break")
-    check(!announced.body.contains("DATERANGE:ID=\"stitched"), "ad marker still removed")
-    check(box.last?.state == .skipped, "still shown as a client-side break")
-  }
-  // ...and through a stitched ad with no ad-free copy: the segment being made still goes to the
-  // player, and the ad's times are still known, so the app still hides it.
-  runAsync {
-    let fake = FakeTwitch()
-    fake.mainAds = 21..<24
-    fake.liveIndex = 24
-    fake.adTitle = "3f0b6c2e-9d1a"
-    fake.backupAds = ["site": 0..<100, "popout": 0..<100, "mobile_web": 0..<100, "embed": 0..<100, "autoplay": 0..<100]
-    var config = LowLatencyConfig()
-    config.firstPollWait = 2
-    config.lowLatencyThroughAds = true
-    let box = UpdateBox()
-    let session = LowLatencySession(login: "streamer", config: config, http: fake, tokens: fake, log: ActivityLog()) { box.add($0) }
-    _ = try! await session.start()
-    let first = await session.mediaPlaylist(0)
-    check(first.body.contains("TWITCH-PREFETCH"), "prefetch kept while the ad is covered")
-    check(box.last?.state == .covering, "app told to cover")
-    check(box.last?.ads.covers(fake.pdt(21).addingTimeInterval(1)) == true, "ad time range known")
-  }
 }
 
 func testQuietAfterSourceChange() {
@@ -2614,7 +2448,16 @@ func testAdFreeProxy() {
   let url = AdFreeProxy.masterURL(host: "eu.luminous.dev", login: "SomeOne", codecs: "h265,h264", lowLatency: true)!
   check(url.absoluteString.hasPrefix("https://eu.luminous.dev/live/someone?") && url.query!.contains("fast_bread=true"), "\(url)")
   check(AdFreeProxy.userCountry("#EXTM3U\n#EXT-X-TWITCH-INFO:NODE=\"a\",USER-COUNTRY=\"RU\",X=1\n") == "RU", "country")
-  check(AdFreeProxy.all.count == 12 && Set(AdFreeProxy.all.map(\.host)).count == 12, "presets")
+  check(AdFreeProxy.all.count == 14 && Set(AdFreeProxy.all.map(\.host)).count == 14 && AdFreeProxy.relays.count == 10, "presets")
+  // Only Twitch's own servers count, whatever a volunteer's server answers.
+  check(AdFreeProxy.isTwitchs("https://euc13.playlist.ttvnw.net/v1/a.m3u8") && !AdFreeProxy.isTwitchs("https://ttvnw.net.evil.test/a.m3u8"), "Twitch's only")
+  check(!AdFreeProxy.isTwitchs("http://euc13.playlist.ttvnw.net/a.m3u8"), "and over https")
+  let relayed = AdFreeProxy.relayURL(host: "relay.test", login: "SomeOne", token: PlaybackToken(value: "{\"a\":1}", signature: "abc"), codecs: "h264")
+  check(relayed?.absoluteString.hasPrefix("https://relay.test/https://usher.ttvnw.net/api/v2/channel/hls/someone.m3u8?") == true, "relay address \(String(describing: relayed))")
+  // One that failed goes to the end of the line.
+  AdFreeProxy.note("eu.luminous.dev", delivered: false)
+  check(AdFreeProxy.automaticHosts.last == "eu.luminous.dev", "a server that failed is asked last: \(AdFreeProxy.automaticHosts)")
+  AdFreeProxy.note("eu.luminous.dev", delivered: true)
   // A dead proxy is skipped, the next one delivers, and the stream plays from that session.
   runAsync {
     let twitch = FakeTwitch()
@@ -2644,7 +2487,7 @@ func testAdFreeProxy() {
   runAsync {
     let twitch = FakeTwitch()
     twitch.mainAds = 21..<30
-    twitch.backupAds = ["site": 0..<100, "popout": 0..<100, "mobile_web": 0..<100, "embed": 0..<100, "autoplay": 0..<100]
+    twitch.backupAds = ["site": 0..<100, "popout": 0..<100, "autoplay": 0..<100]
     let http = ProxyFake(twitch)
     let log = ActivityLog()
     var config = LowLatencyConfig()
@@ -2666,7 +2509,7 @@ func testAdFreeProxy() {
       twitch.advance()
     }
     check(sawCopy, "the ad-free server's copy during the ad: \(log.messages)")
-    check(log.messages.contains { $0.contains("Switched to ad-free copy (server:proxy.test") }, "\(log.messages)")
+    check(log.messages.contains { $0.contains("Switched to ad-free copy (proxy.test") }, "\(log.messages)")
   }
   // A server that doesn't answer at all doesn't hold the stream up for its whole timeout: the
   // next one is asked under a second later, and the first playlist back wins.
@@ -3228,6 +3071,368 @@ func testTSDemux() {
   check(behind.first?.sequence == 200, "jumps to the playlist's start when far behind")
 }
 
+// MARK: - Ads: one stream out of several copies
+
+/// A playlist of 2 s pieces from number `first`, dated `at` seconds past the hour: `what` says of each
+/// whether it's the broadcast's (`l`), an ad's (`a`) or being made (`p`), and the ad's announced (`c`).
+/// `live`: the broadcast's own number for its first piece in it.
+func adList(_ first: Int, _ at: Double, _ what: String, live: Int? = nil) -> HLSMediaPlaylist {
+  let hour = 1_767_225_600.0
+  var lines = ["#EXTM3U", "#EXT-X-MEDIA-SEQUENCE:\(first)"]
+  if let live { lines.append("#EXT-X-TWITCH-LIVE-SEQUENCE:\(live)") }
+  if what.contains("a") || what.contains("c") {
+    lines.append("#EXT-X-DATERANGE:ID=\"stitched-ad-1\",CLASS=\"twitch-stitched-ad\",START-DATE=\"2025-01-01T00:00:00Z\",DURATION=5")
+  }
+  let kinds = Array(what)
+  for (i, kind) in kinds.enumerated() {
+    guard kind == "l" || kind == "a" else {
+      lines.append("#EXT-X-TWITCH-PREFETCH:https://h/\(i)")
+      continue
+    }
+    if kind == "l", i > 0, kinds[i - 1] == "a" { lines.append("#EXT-X-DISCONTINUITY") }
+    lines.append("#EXT-X-PROGRAM-DATE-TIME:" + HLSDate.format(Date(timeIntervalSince1970: hour + at + 2 * Double(i))))
+    lines.append("#EXTINF:2.000,\(kind == "l" ? "live" : "Amazon|1")")
+    lines.append("https://h/\(i)")
+  }
+  var list = HLSMediaPlaylist.parse(lines.joined(separator: "\n"), base: nil)
+  for (i, kind) in kinds.enumerated() where kind == "c" { list.segments[i].isAd = true }
+  return list
+}
+
+/// The pieces of an ad and its copies numbered as one stream (the Windows app's tests, its measured
+/// numbers included).
+func testBroadcastLine() {
+  func numbers(_ line: inout BroadcastLine, _ list: HLSMediaPlaylist, _ from: Int) -> [Int] {
+    var list = list
+    line.number(&list, from: from, fresh: true)
+    return list.segments.map(\.sequence)
+  }
+  func seconds(_ segment: HLSSegment) -> Double { segment.pdt!.timeIntervalSince1970.truncatingRemainder(dividingBy: 60) }
+  // A recorded break: two ads, after which the stream's numbers were two further on and its times half a
+  // second late.
+  var line = BroadcastLine()
+  check(numbers(&line, adList(100, 0, "lllpp"), 0) == [100, 101, 102, 103, 104], "the stream as it's counted")
+  check(numbers(&line, adList(101, 2, "lllpcc"), 0) == [101, 102, 103, 104], "announced: up to the ad")
+  check(numbers(&line, adList(7000, 4, "lllpp"), 1) == [102, 103, 104, 105, 106], "a copy that counts from elsewhere")
+  check(numbers(&line, adList(32, 10, "lllpp"), 2) == [105, 106, 107, 108, 109], "another: the same pieces, the same numbers")
+  check(numbers(&line, adList(47, 40, "lllpp"), 2) == [120, 121, 122, 123, 124], "and on")
+  var back = adList(120, 36.5, "aaaaalpp")
+  line.number(&back, from: 0, fresh: true)
+  check(back.segments.map(\.sequence) == [123, 124, 125], "the stream again: \(back.segments.map(\.sequence))")
+  check(!back.segments[0].discontinuity && abs(seconds(back.segments[0]) - 46) < 0.01, "follows on, its time put right: \(seconds(back.segments[0]))")
+  check(numbers(&line, adList(126, 48.5, "llpp"), 0) == [124, 125, 126, 127], "goes on")
+  check(numbers(&line, adList(900, 46, "llllpp"), 3) == [123, 124, 125, 126, 127, 128], "the next break's copy")
+  // By the number Twitch gives, where the copy's times are of no use.
+  line = BroadcastLine()
+  check(numbers(&line, adList(152, 0, "lllpp", live: 13646), 0) == [13646, 13647, 13648, 13649, 13650], "the broadcast's own numbers")
+  var copy = adList(900, 3.5, "lllpp", live: 13647)
+  line.number(&copy, from: 5, fresh: true)
+  check(copy.segments.map(\.sequence) == [13647, 13648, 13649, 13650, 13651] && abs(seconds(copy.segments[0]) - 2) < 0.01, "1.5 s late, put right")
+  check(numbers(&line, adList(20, 8, "lllpp", live: 13650), 6) == [13650, 13651, 13652, 13653, 13654], "another copy")
+  check(numbers(&line, adList(157, 13, "aaaaaaaaaaaaaaalpp", live: 13652), 0) == [13652, 13653, 13654], "15 ad pieces in place of 6")
+  check(numbers(&line, adList(172, 13, "llaaalpp", live: 13652), 0) == [13657, 13658, 13659], "pieces on both sides: by the times")
+  check(numbers(&line, adList(177, 23, "llpp", live: 13657), 0) == [13657, 13658, 13659, 13660], "and it stays at that")
+  // However late its times run after an ad, up to a whole piece.
+  for late in [0, 0.07, 0.3, 0.9, 1.1, 1.67, 1.9] {
+    line = BroadcastLine()
+    _ = numbers(&line, adList(10, 0, "llpp"), 0)
+    _ = numbers(&line, adList(500, 0, "llllllpp"), 1)
+    check(numbers(&line, adList(21, 10 + late, "alpp"), 0) == [16, 17, 18], "\(late) s late")
+    check(numbers(&line, adList(70, 12, "lllpp"), 2) == [16, 17, 18, 19, 20], "\(late) s late, then a copy")
+  }
+  // Opened in the middle of one that was waited out.
+  for late in [0.1, 1, 1.8] {
+    line = BroadcastLine()
+    check(numbers(&line, adList(50, 0, "aaa"), 0).isEmpty, "nothing of an ad")
+    check(numbers(&line, adList(51, 2 + late, "aallpp"), 0) == [53, 54, 55, 56], "then the stream")
+    check(numbers(&line, adList(9, 6, "llpp"), 1) == [53, 54, 55, 56], "\(late) s late")
+  }
+  // Nothing in common: counted out by the time between.
+  line = BroadcastLine()
+  _ = numbers(&line, adList(100, 0, "lllpp"), 0)
+  check(numbers(&line, adList(3, 20, "lpp"), 1) == [110, 111, 112], "six pieces on")
+}
+
+/// How long a break still has to go, and an ad known before it starts (breaks as Twitch marked them).
+func testAdMarks() {
+  let start = HLSDate.parse("2026-12-21T12:57:54.538Z")!
+  func mark(_ at: String, _ length: Double, _ position: Int, roll: String = "PREROLL") -> String {
+    "#EXT-X-DATERANGE:ID=\"stitched-ad-\(position)\",CLASS=\"twitch-stitched-ad\",START-DATE=\"\(at)\",DURATION=\(length),X-TV-TWITCH-AD-POD-LENGTH=\"3\",X-TV-TWITCH-AD-POD-POSITION=\"\(position)\",X-TV-TWITCH-AD-POD-FILLED-DURATION=\"45\",X-TV-TWITCH-AD-ROLL-TYPE=\"\(roll)\"\n"
+  }
+  func until(_ marks: [String]) -> Double {
+    let text = "#EXTM3U\n\(marks.joined())#EXT-X-PROGRAM-DATE-TIME:2026-12-21T12:57:54.538Z\n#EXTINF:2.000,Amazon\nhttps://h/a.ts\n"
+    return HLSMediaPlaylist.parse(text, base: nil).adsUntil?.timeIntervalSince(start) ?? -1
+  }
+  let first = mark("2026-12-21T12:57:54.538Z", 15.217, 0), second = mark("2026-12-21T12:58:09.754Z", 15.224, 1)
+  let third = mark("2026-12-21T12:58:24.978Z", 14.5, 2)
+  check(abs(until([first]) - 45) < 0.01, "the first of three: the whole break \(until([first]))")
+  check(abs(until([first, second]) - (15.216 + 45 - 15.217)) < 0.01, "the second, by the first's real length \(until([first, second]))")
+  check(abs(until([second]) - (15.216 + 45 - 15)) < 0.01, "the second alone: an even share before it \(until([second]))")
+  check(abs(until([first, second, third]) - 45) < 0.1, "the last: its own end \(until([first, second, third]))")
+  // Announced in the middle of a broadcast: what's being made from its start on is the ad already.
+  func announced(_ roll: String, pieces: Int) -> HLSMediaPlaylist {
+    var text = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:10\n" + mark("2026-12-21T12:58:00.538Z", 30, 0, roll: roll)
+    for i in 0..<pieces {
+      text += "#EXT-X-PROGRAM-DATE-TIME:\(HLSDate.format(start.addingTimeInterval(2 * Double(i))))\n#EXTINF:2.000,live\nhttps://h/\(i)\n"
+    }
+    text += "#EXT-X-TWITCH-PREFETCH:https://h/x\n#EXT-X-TWITCH-PREFETCH:https://h/y\n"
+    var list = HLSMediaPlaylist.parse(text, base: nil)
+    list.markAnnouncedAds()
+    return list
+  }
+  check(announced("MIDROLL", pieces: 2).segments.map(\.isAd) == [false, false, false, true], "known before it starts")
+  check(announced("MIDROLL", pieces: 2).midrollMarked && announced("MIDROLL", pieces: 2).goesOn, "the broadcast goes on up to it")
+  check(announced("PREROLL", pieces: 2).isClean, "only one in the middle is announced")
+  check(announced("MIDROLL", pieces: 5).isClean && announced("MIDROLL", pieces: 5).adIsElsewhere, "the stream goes on under the mark: Twitch's player has it")
+}
+
+/// Another copy's piece told by the broadcast's clock: what follows on, what's been had, what's missing.
+func testAnotherCopysClock() {
+  var line = StreamTimeline()
+  line.beginSegment(firstPTS: 0, discontinuity: false, live: true)
+  for i in 0..<240 { _ = line.map(Int64(i) * 1500, isVideo: true) }
+  check(line.beginSegment(firstPTS: 240 * 1500, discontinuity: true, live: true) == .follows, "the next, though the playlist says otherwise")
+  check(line.beginSegment(firstPTS: 120 * 1500, discontinuity: true, live: true) == .again && line.place(0) == 0, "the one before again")
+  check(line.had(239 * 1500, isVideo: true) && !line.had(240 * 1500, isVideo: true), "what's been had")
+  check(line.hadAll(from: 120 * 1500, seconds: 2) && !line.hadAll(from: 180 * 1500, seconds: 2), "all of it, or not")
+  check(line.beginSegment(firstPTS: 360 * 1500, discontinuity: true, live: true) == .joined(120 * 1500), "one missing: joined on")
+  check(line.place(360 * 1500) == 240 * 1500, "straight on")
+  if case .joined = line.beginSegment(firstPTS: -1_000_000_000, discontinuity: false, live: true) {} else { check(false, "started over: joined on") }
+  // A piece that overlaps what's been had: only the new part, with what it leans on decoded first.
+  var overlap = StreamTimeline()
+  overlap.beginSegment(firstPTS: 0, discontinuity: false, live: true)
+  for i in 0..<60 { _ = overlap.map(Int64(i) * 1500, isVideo: true) }
+  check(overlap.beginSegment(firstPTS: 30 * 1500, discontinuity: false, live: true) == .again, "begins with what's been had")
+  var filter = RepeatFilter()
+  var shown: [Int64] = [], hidden: [Int64] = []
+  for i in 30..<90 {
+    let frame = VideoFrame(codec: .h264, pts: Int64(i) * 1500, dts: Int64(i) * 1500, data: Data(), isKeyframe: i % 45 == 30)
+    for (kept, unseen) in filter.pass(.video(frame), on: overlap) {
+      guard case .video(let video) = kept else { continue }
+      let time = overlap.map(video.pts, isVideo: true)
+      if unseen { hidden.append(time / 1500) } else { shown.append(time / 1500) }
+    }
+  }
+  check(shown == Array(60..<90), "nothing twice, nothing missing: \(shown)")
+  check(hidden == Array(30..<60), "decoded for it, unseen: \(hidden)")
+}
+
+func testPlannerAfterAds() {
+  func body(_ first: Int, _ count: Int, _ prefetch: Int, cut: Bool = false, from: String = "a") -> String {
+    var lines = ["#EXTM3U", "#EXT-X-MEDIA-SEQUENCE:\(first)"]
+    for i in 0..<count { lines += ["#EXTINF:2.000,live", "https://\(from)/\(first + i)"] }
+    for i in 0..<prefetch { lines.append("#EXT-X-TWITCH-PREFETCH:https://\(from)/\(first + count + i)") }
+    if cut { lines.append(LowLatencyPlaylist.cutTag) }
+    return lines.joined(separator: "\n")
+  }
+  // Not on low latency: with two in hand. (One cut short by an ad isn't one of those.)
+  var whole = LiveSegmentPlanner(startBack: 0), short = LiveSegmentPlanner(startBack: 0)
+  check(whole.plan(body(10, 5, 0)).map(\.sequence) == [13, 14], "whole pieces: from the one before the newest")
+  check(short.plan(body(10, 5, 0, cut: true)).map(\.sequence) == [14], "an ad comes next: from the newest")
+  // Up to 14 played, then an ad was waited out: from the newest whole one, not from where it stopped.
+  var planner = LiveSegmentPlanner(startBack: 0)
+  _ = planner.plan(body(9, 5, 1))
+  check(planner.nextSequence == 15, "up to 14")
+  check(planner.plan(body(12, 8, 2), dry: true).map(\.sequence) == [19, 20, 21], "something to play at once")
+  // It's only got as far as what was played: on from there, nothing twice.
+  check(planner.plan(body(15, 5, 2), dry: true).isEmpty, "nothing twice")
+  // One that turned out to be an ad's: not again from there, but from another copy.
+  planner.leaveOut(sequence: 21, uri: "https://a/21")
+  check(planner.plan(body(15, 5, 3)).map(\.sequence) == [], "not that one again")
+  check(planner.plan(body(15, 5, 3, from: "b")).map(\.uri) == ["https://b/21", "https://b/22"], "the same number from another copy")
+  // The numbering started over (the broadcaster came back).
+  check(planner.plan(body(100, 3, 0)).map(\.sequence) == [100, 101, 102] && planner.plan(body(5, 3, 1)).map(\.sequence) == [7, 8], "from the newest again")
+}
+
+/// A broadcast with an ad in the middle, and its copies, as measured on about sixty real ones: the
+/// stream marks it two pieces ahead, counts its pieces differently, and comes back with its numbers and
+/// times off; a fresh copy through a relay gets it three pieces later; the small one never does.
+final class AdBroadcast: HTTPClient, PlaybackTokenProvider, @unchecked Sendable {
+  enum Relays { case relays, slowRelays, smallOnly, nothing }
+  let relays: Relays
+  private let lock = NSLock()
+  private var live = 20
+  private var sessions: [String: (relay: Bool, small: Bool, since: Int)] = [:]
+  private(set) var asked = 0
+  let base = Date(timeIntervalSince1970: 1_800_000_000)
+  /// The ad takes the place of these pieces, cut into two more than that.
+  let ad = 30..<45
+
+  init(_ relays: Relays) { self.relays = relays }
+
+  func advance() { lock.lock(); live += 1; lock.unlock() }
+
+  func streamToken(login: String, playerType: String, platform: String) async throws -> PlaybackToken {
+    PlaybackToken(value: "\(playerType)-\(Int.random(in: 0..<1_000_000_000))", signature: "s")
+  }
+
+  private func piece(_ name: String, _ n: Int, _ quality: String) -> String { "https://edge.ttvnw.net/\(name)/\(quality)/b\(n).ts" }
+
+  private func list(_ name: String, _ quality: String) -> String {
+    let session = sessions[name] ?? (false, false, 0)
+    // Which of the broadcast's pieces each copy has an ad instead of.
+    let from = session.small ? Int.max : session.relay ? max(ad.lowerBound, session.since + 4) : ad.lowerBound
+    let hasAd = from < ad.upperBound
+    let first = live - 7
+    var lines = ["#EXTM3U", "#EXT-X-TARGETDURATION:6"]
+    // (The stream itself is back two numbers further on, 0.7 s late.)
+    let after = !session.relay && live >= ad.upperBound
+    var number = (session.relay ? 500_000 + session.since * 100 : 0) + first
+    if hasAd, live >= from - 2, first <= ad.upperBound + 3 {
+      lines.append("#EXT-X-DATERANGE:ID=\"stitched-ad-9\",CLASS=\"twitch-stitched-ad\",START-DATE=\"\(HLSDate.format(at(from)))\",DURATION=\(Double((ad.upperBound - from) * 2)),X-TV-TWITCH-AD-ROLL-TYPE=\"MIDROLL\"")
+    }
+    var body: [String] = []
+    var liveNumber: Int?
+    var wasAd = false
+    if after { number += first >= ad.upperBound ? 2 : 0 }
+    for n in first...live {
+      let isAd = hasAd && n >= from && ad.contains(n)
+      if isAd != wasAd, n > first { body.append("#EXT-X-DISCONTINUITY") }
+      wasAd = isAd
+      if !isAd, liveNumber == nil { liveNumber = 13_000 + n }
+      body.append("#EXT-X-PROGRAM-DATE-TIME:" + HLSDate.format(at(n).addingTimeInterval(after && n >= ad.upperBound ? 0.7 : 0)))
+      body.append(isAd ? "#EXTINF:2.000,Amazon|77" : "#EXTINF:2.000,live")
+      body.append(isAd ? "https://edge.ttvnw.net/\(name)/ad\(n).ts" : piece(name, n, quality))
+      // (Its last ad piece is really three.)
+      if isAd, n == ad.upperBound - 1, !session.relay {
+        for extra in 0..<2 { body += ["#EXTINF:2.000,Amazon|77", "https://edge.ttvnw.net/\(name)/ad\(n)x\(extra).ts"] }
+      }
+    }
+    lines += ["#EXT-X-MEDIA-SEQUENCE:\(number)"] + (liveNumber.map { ["#EXT-X-TWITCH-LIVE-SEQUENCE:\($0)"] } ?? []) + body
+    if !(hasAd && ad.contains(live) && live >= from) {
+      for n in live + 1...live + 2 {
+        lines.append("#EXT-X-TWITCH-PREFETCH:" + (hasAd && n >= from && ad.contains(n) ? "https://edge.ttvnw.net/\(name)/ad\(n).ts" : piece(name, n, quality)))
+      }
+    }
+    return lines.joined(separator: "\n")
+  }
+
+  private func at(_ n: Int) -> Date { base.addingTimeInterval(Double(n) * 2) }
+
+  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    let url = request.url!
+    func answer(_ status: Int, _ body: String) -> (Data, HTTPURLResponse) {
+      (Data(body.utf8), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: [:])!)
+    }
+    let relayed = url.host == "relay.test"
+    if relayed || url.host == "usher.ttvnw.net" {
+      let inner = relayed ? URL(string: String(url.absoluteString.dropFirst("https://relay.test/".count)))! : url
+      let token = URLComponents(url: inner, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "token" }?.value ?? ""
+      let small = token.hasPrefix(AdFreeProxy.smallPlayer)
+      if relayed {
+        lock.lock(); asked += 1; lock.unlock()
+        if relays == .nothing || (relays == .smallOnly && !small) { return answer(502, "") }
+        try await Task.sleep(nanoseconds: relays == .slowRelays ? 260_000_000 : 40_000_000)
+      }
+      lock.lock()
+      defer { lock.unlock() }
+      sessions[token] = (relayed, small, live)
+      var lines = ["#EXTM3U"]
+      for (name, size) in small ? [("360p", "640x360")] : [("1080p", "1920x1080"), ("720p", "1280x720"), ("360p", "640x360")] {
+        lines.append("#EXT-X-STREAM-INF:BANDWIDTH=1000000,CODECS=\"avc1.4D402A,mp4a.40.2\",RESOLUTION=\(size),FRAME-RATE=30.000,STABLE-VARIANT-ID=\"\(name)\"")
+        lines.append("https://weaver.playlist.ttvnw.net/\(token)/\(name).m3u8")
+      }
+      return answer(200, lines.joined(separator: "\n"))
+    }
+    if url.host == "edge.ttvnw.net" { return answer(200, "G" + url.path) }
+    let parts = url.path.split(separator: "/").map(String.init)
+    lock.lock()
+    defer { lock.unlock() }
+    return answer(200, list(parts[0], String(parts[1].dropLast(5))))
+  }
+
+  static func config() -> LowLatencyConfig {
+    var config = LowLatencyConfig()
+    config.adFreeProxies = ["relay.test"]
+    config.adFreeServersForAdsOnly = true
+    return config
+  }
+}
+
+/// Plays through an ad in the middle of a broadcast: every piece once, in order, none of the ad.
+func testThroughAnAd(_ relays: AdBroadcast.Relays) {
+  runAsync {
+    let twitch = AdBroadcast(relays)
+    let box = UpdateBox()
+    let log = ActivityLog()
+    let session = LowLatencySession(login: "streamer", config: AdBroadcast.config(), http: twitch, tokens: twitch, log: log) { box.add($0) }
+    _ = try! await session.start()
+    var planner = LiveSegmentPlanner(startBack: 0)
+    var played: [Int] = []
+    var small: [Int] = []
+    var ads = 0
+    var waited = 0
+    for _ in 0..<40 {
+      // (A piece every 0.4 s, looked at about as often for one as the player does.)
+      for _ in 0..<4 {
+        let seen = session.news.count
+        let answer = await session.mediaPlaylist(0)
+        let new = planner.plan(answer.body)
+        for piece in new {
+          let name = piece.uri.split(separator: "/").last.map(String.init) ?? ""
+          guard name.hasPrefix("b"), let n = Int(name.dropFirst().dropLast(3)) else {
+            ads += 1
+            continue
+          }
+          played.append(n)
+          if piece.uri.contains("/360p/") { small.append(n) }
+        }
+        if box.last?.state == .searching || box.last?.state == .covering { waited += 1 }
+        await session.news.rest(seen: seen, upTo: 0.1)
+      }
+      twitch.advance()
+    }
+    let steps = zip(played, played.dropFirst()).map { $1 - $0 }
+    let said = "\(relays): \(played), small \(small), \(twitch.asked) asked, \(log.messages)"
+    check(ads == 0, "none of the ad: \(said)")
+    check(steps.allSatisfy { $0 >= 1 }, "nothing twice, never back: \(said)")
+    check((played.last ?? 0) >= 59, "to the end: \(said)")
+    check(box.last?.state == AdState.none, "over: \(said)")
+    switch relays {
+    case .relays:
+      check(steps.allSatisfy { $0 == 1 } && small.isEmpty, "every piece, all in full quality: \(said)")
+      check(waited == 0, "never without one: \(said)")
+      check(twitch.asked < 16, "without asking all the time: \(said)")
+    case .slowRelays, .smallOnly:
+      check(steps.allSatisfy { $0 == 1 }, "every piece: \(said)")
+      if relays == .smallOnly { check(!small.isEmpty && small.allSatisfy { (28...47).contains($0) }, "the small one only for the ad: \(said)") }
+    case .nothing:
+      check(steps.filter { $0 > 1 } == [16] && !played.contains(35), "the ad's left out, and on from there: \(said)")
+      check(waited > 0, "said to be waiting: \(said)")
+    }
+  }
+}
+
+/// Recorded through an ad: no gap, by the copies, in full quality wherever there's one.
+func testRecordingThroughAnAd(_ relays: AdBroadcast.Relays) {
+  runAsync {
+    let twitch = AdBroadcast(relays)
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("kestrel-ad-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let info = RecordingInfo(id: "r", login: "streamer", channelName: "S", quality: "", startedAt: Date(), duration: 0, bytes: 0, gaps: 0)
+    let recorder = StreamRecorder(info: info, directory: folder, maxHeight: nil, config: AdBroadcast.config(), http: twitch, tokens: twitch, log: ActivityLog()) { _ in }
+    await recorder.start()
+    for _ in 0..<40 {
+      try? await Task.sleep(nanoseconds: 450_000_000)
+      twitch.advance()
+    }
+    try? await Task.sleep(nanoseconds: 2_200_000_000)
+    await recorder.stop()
+    let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.filter { $0.hasSuffix(".ts") }.sorted() ?? []
+    let pieces = files.compactMap { file -> Int? in
+      let text = (try? String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8)) ?? ""
+      return text.split(separator: "/").last.flatMap { Int($0.dropFirst().dropLast(3)) }
+    }
+    let done = await recorder.current
+    check(pieces.count > 40 && zip(pieces, pieces.dropFirst()).allSatisfy { $1 == $0 + 1 }, "every piece once, in order: \(pieces)")
+    check(done.gaps == 0, "no gap: \(done.gaps)")
+    let text = (try? String(contentsOf: folder.appendingPathComponent(StreamRecorder.playlistName), encoding: .utf8)) ?? ""
+    let marks = text.components(separatedBy: "#EXT-X-DISCONTINUITY").count - 1
+    // (Into the smaller picture and back out of it.)
+    check(marks == (relays == .smallOnly ? 2 : 0), "\(relays): \(marks) breaks in it")
+  }
+}
+
 func testFMP4Demux() {
   let dir = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent()
   guard let initData = try? Data(contentsOf: dir.appendingPathComponent("twitch_fmp4_init.mp4")),
@@ -3288,10 +3493,19 @@ func testFMP4Demux() {
 }
 
 testFMP4Demux()
+testBroadcastLine()
+testAdMarks()
+testAnotherCopysClock()
+testPlannerAfterAds()
+testThroughAnAd(.relays)
+testThroughAnAd(.slowRelays)
+testThroughAnAd(.smallOnly)
+testThroughAnAd(.nothing)
+testRecordingThroughAnAd(.relays)
+testRecordingThroughAnAd(.smallOnly)
 testTSDemux()
 testMP4Writer()
 testProxyDuringAds()
-testCopyLinedUp()
 testTokenAddress()
 testDeviceLogin()
 testCatchUpSimulation()
@@ -3326,7 +3540,6 @@ testBetterQualityOnlyWhenSteady()
 testStreamSource()
 testGifMemory()
 testFreeSpace()
-testLowLatencyThroughAds()
 testQuietAfterSourceChange()
 testParameterSetLists()
 testSnapshotRoute()
@@ -3340,12 +3553,9 @@ testDecodeClock()
 testAV1Init()
 testCatchUpHoldsOneSpeed()
 testCatchUpHoversWithoutFlipping()
-testAdTimeline()
 testAnnexBSplitter()
-testAdsSeenInCopies()
 testAdSeamsOnRealSegments()
 testCutSegmentDropsPartialFrame()
-testAdCoveringScenarios()
 testEmoteListsAsTheyCome()
 testEmoteShapes()
 testPersonalEmotesAhead()

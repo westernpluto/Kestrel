@@ -11,6 +11,33 @@ protocol HTTPClient: Sendable {
   func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
+extension HTTPClient {
+  /// The same asked for again beside it when there's no answer after `late` seconds: whichever comes
+  /// first counts. (Now and then one request takes seconds where the next takes a fifth of one, and
+  /// a stream's start waited for it.)
+  func data(for request: URLRequest, againAfter late: TimeInterval) async throws -> (Data, HTTPURLResponse) {
+    try await withThrowingTaskGroup(of: Result<(Data, HTTPURLResponse), Error>?.self) { group in
+      group.addTask { do { return .success(try await self.data(for: request)) } catch { return .failure(error) } }
+      group.addTask {
+        try? await Task.sleep(nanoseconds: UInt64(late * 1e9))
+        guard !Task.isCancelled else { return nil }
+        do { return .success(try await self.data(for: request)) } catch { return .failure(error) }
+      }
+      var failure: Error = URLError(.unknown)
+      while let answer = try await group.next() {
+        switch answer {
+        case .success(let result)?:
+          group.cancelAll()
+          return result
+        case .failure(let error)?: failure = error
+        case nil: continue
+        }
+      }
+      throw failure
+    }
+  }
+}
+
 enum Browser {
   /// Twitch's GQL rejects some requests that don't look like a browser (streamlink #6574).
   static let userAgent =
@@ -264,12 +291,18 @@ struct PlaybackToken: Equatable, Sendable {
 
 protocol PlaybackTokenProvider: Sendable {
   func streamToken(login: String, playerType: String, platform: String) async throws -> PlaybackToken
+  /// The same as someone who's never been to Twitch: they often begin without an ad (a guest who's
+  /// been there gets one each time), and it says nothing about the account.
+  func guestToken(login: String, playerType: String, platform: String) async throws -> PlaybackToken
   /// Whether the signed-in account is subscribed to the channel (nil: not signed in, or it
   /// couldn't be told).
   func subscribed(to login: String) async -> Bool?
 }
 
 extension PlaybackTokenProvider {
+  func guestToken(login: String, playerType: String, platform: String) async throws -> PlaybackToken {
+    try await streamToken(login: login, playerType: playerType, platform: platform)
+  }
   func subscribed(to login: String) async -> Bool? { nil }
 }
 
@@ -296,11 +329,11 @@ enum Usher {
     ]
   }
 
-  static func live(login: String, token: PlaybackToken, codecs: String, lowLatency: Bool) -> URL {
+  static func live(login: String, token: PlaybackToken, codecs: String, lowLatency: Bool, everyGroup: Bool = true) -> URL {
     var params = common(codecs: codecs)
     if lowLatency { params.append(("fast_bread", "true")) }
     // Enhanced Broadcasting channels list extra renditions (e.g. 1440p HEVC) per group.
-    params.append(("multigroup_video", "true"))
+    if everyGroup { params.append(("multigroup_video", "true")) }
     params.append(("sig", token.signature))
     params.append(("token", token.value))
     return build("/api/v2/channel/hls/\(login.lowercased()).m3u8", params)
@@ -342,6 +375,39 @@ final class Locked<Value>: @unchecked Sendable {
       stored = newValue
       lock.unlock()
     }
+  }
+}
+
+/// Something to look at at once, for a loop that otherwise looks every so often.
+final class StreamNews: @unchecked Sendable {
+  private let lock = NSLock()
+  private var told = 0
+  private var signal = OneShotSignal()
+
+  /// How much there's been so far (see `rest`).
+  var count: Int {
+    lock.lock()
+    defer { lock.unlock() }
+    return told
+  }
+
+  func tell() {
+    lock.lock()
+    told += 1
+    let waiting = signal
+    signal = OneShotSignal()
+    lock.unlock()
+    waiting.fire()
+  }
+
+  /// Waits `seconds`, not as long when something has come up since `seen`.
+  func rest(seen: Int, upTo seconds: TimeInterval) async {
+    let current: OneShotSignal? = {
+      lock.lock()
+      defer { lock.unlock() }
+      return told == seen ? signal : nil
+    }()
+    await current?.wait(timeout: max(0, seconds))
   }
 }
 

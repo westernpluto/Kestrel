@@ -223,8 +223,9 @@ final class RecordingStore: ObservableObject {
     let settings = AppSettings.shared
     var config = LowLatencyConfig()
     config.adFreeProxies = settings.adFreeProxyHosts
+    config.adFreeServersForAdsOnly = settings.adBlocking == .automatic
+    config.proxyPlaylistsDuringAds = settings.proxyPlaylistsDuringAds
     config.checkAccountFirst = TwitchAuth.shared.session != nil
-    config.nearbyServers = settings.nearbyServers
     let recorder = StreamRecorder(
       info: info, directory: root.appendingPathComponent(id, isDirectory: true), maxHeight: maxHeight, config: config,
       // (Giving way to the stream being watched: recording the channel being watched, both at
@@ -497,7 +498,7 @@ struct RecordingsView: View {
     List {
       Section {
         if auto.rules.isEmpty {
-          Text("Tap ⏺ on a channel's page, or Record in the player's gear menu, to record a channel whenever it goes live.")
+          Text("Tap ⏺ on a channel's page to record it whenever it goes live.")
             .font(.subheadline).foregroundColor(.secondary)
         }
         ForEach(auto.rules) { rule in
@@ -534,7 +535,7 @@ struct RecordingsView: View {
           }
         }
         if store.recordings.isEmpty {
-          Text("Nothing saved yet. Record a live stream or download a video from the player's gear menu, or schedule a channel above.")
+          Text("Nothing saved yet. Tap ⏺ while watching a live stream to record it, or ↓ on a video to save it.")
             .font(.subheadline).foregroundColor(.secondary)
         }
         ForEach(store.groups) { group in

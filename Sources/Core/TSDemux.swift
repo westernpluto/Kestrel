@@ -628,7 +628,20 @@ enum ADTS {
 /// player's clock mustn't. Each segment's times are moved by an offset chosen so it carries on
 /// right where the previous one ended. The 33-bit clock's wrap (every 26.5 hours) is handled the
 /// same way.
+///
+/// All copies of a live stream carry the same times for the same picture, in every quality, whatever the
+/// playlist says about how they go together. So a segment that begins with what's been had already is
+/// known by its clock, and what's been had of it can be left out (see `Join.again`).
 struct StreamTimeline {
+  /// How a segment's start goes with what came before it.
+  enum Join: Equatable {
+    case follows
+    /// It begins with what's been had already.
+    case again
+    /// It was joined on, though it starts this much later (or, below 0, earlier).
+    case joined(Int64)
+  }
+
   private var offset: Int64 = 0
   /// The latest time handed out (on the timeline).
   private(set) var lastTime: Int64?
@@ -651,19 +664,22 @@ struct StreamTimeline {
   /// How far off a segment's start may be and still count as following on (60 ms: under four
   /// frames at 60 fps).
   static let seamTolerance: Int64 = 5400
+  /// A live segment that starts up to this much before what's been had says the same again (12 s).
+  static let againWithin: Int64 = 12 * 90_000
 
   init() {}
 
   /// A video frame's length: the smallest step between frames lately (in decode order, frames
   /// with B-frames jump about, but neighbours in time are always a frame apart somewhere).
-  private var videoStep: Int64 { videoSteps.min() ?? 3000 }
+  var videoStep: Int64 { videoSteps.min() ?? 3000 }
 
   /// A segment begins with a frame stamped `firstPTS` (video or audio); `discontinuity` when the
-  /// playlist marks one.
-  mutating func beginSegment(firstPTS: Int64, isVideo: Bool = true, discontinuity: Bool) {
+  /// playlist marks one; `live`: from a live stream or a copy of it, told by its clock.
+  @discardableResult
+  mutating func beginSegment(firstPTS: Int64, isVideo: Bool = true, discontinuity: Bool, live: Bool = false) -> Join {
     guard let last = lastTime else {
       origin = firstPTS
-      return
+      return .follows
     }
     let mapped = firstPTS + offset
     // A segment that doesn't carry on where the last one ended (by more than a few frames, either
@@ -679,13 +695,29 @@ struct StreamTimeline {
     } else {
       expected = last + videoStep
     }
-    if discontinuity || abs(mapped - expected) > Self.seamTolerance {
-      if !discontinuity {
-        unmarkedSeams += 1
-        lastUnmarkedSeam = expected
-      }
-      offset = expected - firstPTS
+    let off = mapped - expected
+    if abs(off) <= Self.seamTolerance, live || !discontinuity { return .follows }
+    if live, off < 0, off >= -Self.againWithin { return .again }
+    if !discontinuity {
+      unmarkedSeams += 1
+      lastUnmarkedSeam = expected
     }
+    offset = expected - firstPTS
+    return .joined(off)
+  }
+
+  /// Where `pts` is on the timeline, without noting it.
+  func place(_ pts: Int64) -> Int64 { pts + offset }
+
+  /// Whether a frame has been had already, from another copy.
+  func had(_ pts: Int64, isVideo: Bool) -> Bool {
+    if isVideo { return lastVideo.map { place(pts) < $0 + videoStep / 2 } ?? false }
+    return lastAudio.map { place(pts) < $0 + audioStep / 2 } ?? false
+  }
+
+  /// Whether everything in a segment this long, beginning with the picture at `start`, has been.
+  func hadAll(from start: Int64, seconds: Double) -> Bool {
+    lastVideo.map { place(start) + Int64(seconds * 90_000) <= $0 + 9000 } ?? false
   }
 
   /// A frame's time on the timeline.
@@ -712,6 +744,28 @@ struct StreamTimeline {
     }
     if lastTime.map({ time > $0 }) ?? true { lastTime = time }
     return time
+  }
+}
+
+/// Leaves out of a segment what's been had already (see `StreamTimeline.Join.again`). When the first
+/// new picture isn't a whole one, the ones it leans on go before it, to be decoded but not shown.
+struct RepeatFilter {
+  private var held: [VideoFrame] = []
+
+  init() {}
+
+  mutating func pass(_ frame: DemuxedFrame, on timeline: StreamTimeline) -> [(frame: DemuxedFrame, hidden: Bool)] {
+    switch frame {
+    case .audio(let audio): return timeline.had(audio.pts, isVideo: false) ? [] : [(frame, false)]
+    case .video(let video):
+      if video.isKeyframe { held = [] }
+      if timeline.had(video.pts, isVideo: true) {
+        held.append(video)
+        return []
+      }
+      defer { held = [] }
+      return held.map { (.video($0), true) } + [(frame, false)]
+    }
   }
 }
 
@@ -820,24 +874,40 @@ struct LiveSegmentPlanner {
     var programDate: Date?
     /// The fragmented MP4 initialization segment (#EXT-X-MAP) in force, if the stream has one.
     var mapURI: String? = nil
+    /// How long it is (seconds).
+    var duration = 2.0
   }
 
-  /// How many complete segments before the newest to start from.
+  /// How many complete segments before the newest to start from. (At least one where they only come
+  /// whole: by the time the next is there, the newest alone would just have run out.)
   var startBack = 1
   private(set) var nextSequence: Int?
+  /// A segment that turned out to be an ad's.
+  private var spoilt: (sequence: Int, uri: String, since: Date)?
 
   init(startBack: Int = 1) {
     self.startBack = startBack
   }
 
-  /// The segments to fetch from this playlist, in order.
-  mutating func plan(_ text: String) -> [Planned] {
+  /// This one turned out to be an ad's: it and what's after it aren't asked for again until those
+  /// numbers are another copy's, and then they are.
+  mutating func leaveOut(sequence: Int, uri: String, now: Date = Date()) {
+    nextSequence = sequence
+    if spoilt == nil { spoilt = (sequence, uri, now) }
+  }
+
+  /// The segments to fetch from this playlist, in order. `dry`: there's nothing left to play after an
+  /// ad was waited out, so from its newest whole segment, which is there to be had now, not from where
+  /// it stopped.
+  mutating func plan(_ text: String, dry: Bool = false, now: Date = Date()) -> [Planned] {
     var mediaSequence = 0
     var segments: [Planned] = []
     var pendingDiscontinuity = false
     var pendingDate: Date?
+    var pendingDuration = 2.0
     var prefetch: [String] = []
     var map: String?
+    let cut = text.contains(LowLatencyPlaylist.cutTag)
     for raw in HLS.lines(text) {
       let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       if line.hasPrefix("#EXT-X-MAP:") {
@@ -848,13 +918,15 @@ struct LiveSegmentPlanner {
         pendingDiscontinuity = true
       } else if line.hasPrefix("#EXT-X-PROGRAM-DATE-TIME:") {
         pendingDate = HLSDate.parse(String(line.dropFirst("#EXT-X-PROGRAM-DATE-TIME:".count)))
+      } else if line.hasPrefix("#EXTINF:") {
+        pendingDuration = HLS.sane(Double(line.dropFirst("#EXTINF:".count).prefix { $0 != "," }), or: 2)
       } else if line.hasPrefix("#EXT-X-TWITCH-PREFETCH:") {
         prefetch.append(String(line.dropFirst("#EXT-X-TWITCH-PREFETCH:".count)))
       } else if !line.isEmpty, !line.hasPrefix("#") {
         segments.append(
           Planned(
             sequence: mediaSequence + segments.count, uri: line, live: false, discontinuity: pendingDiscontinuity,
-            programDate: pendingDate, mapURI: map))
+            programDate: pendingDate, mapURI: map, duration: pendingDuration))
         pendingDiscontinuity = false
         pendingDate = nil
       }
@@ -867,19 +939,28 @@ struct LiveSegmentPlanner {
           sequence: mediaSequence + segments.count, uri: uri, live: true, discontinuity: false,
           programDate: lastDate.map { $0.addingTimeInterval(2 * Double(index + 1)) }, mapURI: map))
     }
-    guard !segments.isEmpty else { return [] }
-    let completeCount = segments.count - prefetch.count
-    if nextSequence == nil {
-      // Starting: a little behind the newest complete one, then everything after it.
-      let start = max(0, completeCount - 1 - startBack)
-      nextSequence = segments[min(start, segments.count - 1)].sequence
+    var completeCount = segments.count - prefetch.count
+    if let spoilt {
+      if let index = segments.firstIndex(where: { $0.sequence == spoilt.sequence && $0.uri == spoilt.uri }) {
+        segments.removeSubrange(index...)
+        completeCount = min(completeCount, index)
+      } else if let last = segments.last, last.sequence >= spoilt.sequence {
+        self.spoilt = nil
+      }
+      if now.timeIntervalSince(spoilt.since) > 6 { self.spoilt = nil }
     }
-    guard let next = nextSequence else { return [] }
-    if next < segments[0].sequence {
-      // Fell further behind than the playlist reaches: carry on from its start.
-      nextSequence = segments[0].sequence
-    }
-    let wanted = segments.filter { $0.sequence >= (nextSequence ?? 0) }
+    guard let first = segments.first, let last = segments.last else { return [] }
+    // Starting: a little behind the newest complete one, then everything after it.
+    let back = max(startBack, prefetch.isEmpty && !cut ? 1 : 0)
+    let start = segments[min(max(0, completeCount - 1 - back), segments.count - 1)].sequence
+    var next = nextSequence ?? start
+    if dry, nextSequence != nil, completeCount > 0 { next = max(next, segments[completeCount - 1].sequence) }
+    // Fell further behind than the playlist reaches: carry on from its start.
+    next = max(next, first.sequence)
+    // The numbering started over (the broadcaster came back): from the newest again.
+    if last.sequence + 30 < next { next = start }
+    nextSequence = next
+    let wanted = segments.filter { $0.sequence >= next }
     if let last = wanted.last { nextSequence = last.sequence + 1 }
     return wanted
   }

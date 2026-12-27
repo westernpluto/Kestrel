@@ -526,14 +526,12 @@ final class KestrelEngine: NSObject {
     paceHistory = []
     slowSince = nil
     timeline = StreamTimeline()
-    segmentIsAd = nil
-    inBandAdOpen = nil
-    inBandAds = []
     heldVideo = []
     heldAudio = []
     liveArrivals = []
     liveSince = nil
     startSkipDone = false
+    leastAhead = .infinity
     settling = false
     lastDecodeTime = nil
     grid.reset()
@@ -611,68 +609,43 @@ final class KestrelEngine: NSObject {
     setRendition(renditions[position], byHand: false)
   }
 
-  /// An ad break (the stream from an ad-free copy meanwhile): nothing learned from how it arrives,
-  /// and its playlists don't count toward "not low latency".
-  private var inAdBreak = false
+  /// What's being done about an ad (see LowLatencySession): while one's on, nothing is learned from how
+  /// the stream arrives, and its playlists don't count toward "not low latency".
+  private(set) var ads: AdState = .none
+  private var inAdBreak: Bool { ads != .none && ads != .skipped }
+  /// When an ad was last about: what's listed ended at one, or one was found.
+  private var adNear = Date.distantPast
+  /// Woken by it, the playlist is looked at at once (the session's: a copy came in).
+  var news: StreamNews?
+  /// Told when a segment says it's an ad's before the playlist does.
+  var onAdSeen: (() -> Void)?
+  /// Twitch sends this account no ads here: what a segment says about itself isn't gone by.
+  var ignoresAds = false
 
-  func setAdBreak(_ active: Bool) {
-    guard active != inAdBreak else { return }
-    inAdBreak = active
-    if active {
+  func setAds(_ state: AdState) {
+    guard state != ads else { return }
+    let (before, was) = (ads, inAdBreak)
+    ads = state
+    // The video now comes from elsewhere (a copy standing in, or back from it): for a few seconds, a
+    // stall isn't the connection's (no lower quality, no bigger margin).
+    func replaced(_ state: AdState) -> Bool { if case .replaced = state { return true } else { return false } }
+    if replaced(before) != replaced(state) {
+      sourceChangedAt = Date()
+      catchUp.quiet(for: Self.sourceChangeGrace)
+    }
+    audio.staysOn = inAdBreak
+    guard inAdBreak != was else { return }
+    if inAdBreak {
       catchUp.pauseLearning()
       playlistsWithoutPrefetch = 0
     } else {
       catchUp.resumeLearning()
       // (The surplus shows once Twitch's own segments are coming in: looked for for a few seconds.)
-      jumpAfterAdUntil = Date().addingTimeInterval(10)
+      jumpAfterAdUntil = Date().addingTimeInterval(12)
     }
-  }
-
-  /// The video now comes from elsewhere (an ad-free copy standing in during an ad, or back from
-  /// it): for a few seconds, a stall isn't the connection's (no lower quality, no bigger margin).
-  /// A small copy of a recent frame shown outside an ad (for the ad cover's still). A copy, every
-  /// 2 s: holding on to the frame itself kept one of the screen's picture buffers from going back
-  /// to be reused.
-  private(set) var cleanStill: UIImage?
-  private var cleanStillAt = Date.distantPast
-
-  /// Notes the frame on screen as clean (called while no ad is covered).
-  func noteCleanPicture() {
-    let now = Date()
-    guard now.timeIntervalSince(cleanStillAt) >= 2, !inBackground,
-      #available(iOS 17.4, tvOS 17.4, *), let buffer = displayLayer.sampleBufferRenderer.displayedPixelBuffer()
-    else { return }
-    cleanStillAt = now
-    if let still = Self.smallStill(of: buffer) { cleanStill = still }
-  }
-
-  /// A small copy of a frame (blurred under the ad cover, so a small one is plenty).
-  private static func smallStill(of buffer: CVPixelBuffer, width: CGFloat = 240) -> UIImage? {
-    var image: CGImage?
-    VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image)
-    guard let image, image.width > 0 else { return nil }
-    let size = CGSize(width: width, height: (width * CGFloat(image.height) / CGFloat(image.width)).rounded())
-    let format = UIGraphicsImageRendererFormat()
-    format.scale = 1
-    return UIGraphicsImageRenderer(size: size, format: format).image { context in
-      // (CGImage's origin is bottom-left: flipped into UIKit's.)
-      context.cgContext.translateBy(x: 0, y: size.height)
-      context.cgContext.scaleBy(x: 1, y: -1)
-      context.cgContext.draw(image, in: CGRect(origin: .zero, size: size))
-    }
-  }
-
-  /// - Parameter copySwitch: the video itself now comes from elsewhere (an ad-free copy, or back
-  ///   from it); false for the ad cover going up or coming down, where it doesn't.
-  func sourceChanged(copySwitch: Bool = true) {
-    sourceChangedAt = Date()
-    if copySwitch { copySwitchedAt = Date() }
-    catchUp.quiet(for: Self.sourceChangeGrace)
   }
 
   private var sourceChangedAt = Date.distantPast
-  /// When the video last switched to or from an ad-free copy (its times jump: not an ad starting).
-  private var copySwitchedAt = Date.distantPast
   static let sourceChangeGrace: TimeInterval = 10
 
   /// The least to keep in hand on this connection (cellular: more, see NetworkWatch).
@@ -761,58 +734,6 @@ final class KestrelEngine: NSObject {
     guard clockRunning, let ahead = bufferAhead else { return nil }
     // (Whole segments: steered by the low point, so half a segment more is in hand on average.)
     return (catchUp.level ?? ahead) + (deliversWhole ? Self.segmentLength / 2 : 0) + delivery
-  }
-
-  /// From the stream's own timestamps (Twitch's program date-time), which some channels have well
-  /// off (one read 33 s behind with 2.5 s in hand): only for lining up ad times.
-  var rawLatency: Double? {
-    streamClockLatency
-  }
-
-  /// Ads told by the segments themselves: Twitch puts metadata in each segment saying whether it
-  /// came from the streamer. Every segment is read (it was only looked at where the stream's times
-  /// jumped, and not for a few seconds after a switch of ad-free copies: when a copy turned to ads
-  /// and the next ones did too, one after another, its ad showed). Ranges on the stream's clock,
-  /// and the start of one still going.
-  private var segmentIsAd: Bool?
-  private var inBandAds: [ClosedRange<Date>] = []
-  private var inBandAdOpen: Date?
-
-  /// The segment that just began says ad or broadcast: from its first frame (`time`).
-  private func noteSegmentAd(at time: Int64) {
-    guard let isAd = segmentIsAd, let anchor else { return }
-    segmentIsAd = nil
-    let date = anchor.date.addingTimeInterval(Double(time - anchor.time) / Double(Self.clock))
-    if isAd {
-      if inBandAdOpen == nil {
-        inBandAdOpen = date
-        ActivityLog.shared.add("Kestrel player: the video says it never came from the streamer (an ad); covered while it plays")
-      }
-    } else if let open = inBandAdOpen {
-      inBandAdOpen = nil
-      inBandAds.append(open...max(open, date))
-      inBandAds.removeAll { Date().timeIntervalSince($0.upperBound) > 180 }
-    }
-  }
-
-  /// Whether the frame stamped `date` is from a segment that said it isn't the broadcast.
-  func inBandAdCovers(_ date: Date) -> Bool {
-    if let open = inBandAdOpen, date >= open.addingTimeInterval(-0.3) { return true }
-    return inBandAds.contains { date >= $0.lowerBound.addingTimeInterval(-0.3) && date <= $0.upperBound }
-  }
-
-  /// A jump in the live stream's times the playlist didn't mark (see `enqueue`): where it is on the
-  /// stream's clock, and when it was noticed.
-  private(set) var unannouncedSeam: (date: Date, noticed: Date)?
-
-  /// When the frame on screen was broadcast, by the stream's own clock: also while paused (where
-  /// latency can't be told, and ad covering went by whether Twitch was showing an ad right then,
-  /// covering a paused frame from after an ad that had been blocked).
-  var shownDate: Date? {
-    // (Playing, or paused on a frame: before the clock has started, there's no frame on screen.)
-    guard let anchor, firstVideoTime != nil, clockRunning || paused else { return nil }
-    let date = anchor.date.addingTimeInterval(Double(now - anchor.time) / Double(Self.clock))
-    return date.timeIntervalSince1970.isFinite ? date : nil
   }
 
   /// By the stream's own clock, unclamped (a channel whose clock runs ahead reads below zero).
@@ -928,6 +849,7 @@ final class KestrelEngine: NSObject {
 
   private func poll() async {
     while running, !Task.isCancelled {
+      let seen = news?.count ?? 0
       let asked = Date()
       let fetched = await playlist(rendition)
       if fetched != nil {
@@ -941,24 +863,27 @@ final class KestrelEngine: NSObject {
         // judged by one playlist, a low-latency stream was taken for one that isn't and started
         // further back, keeping more in hand. So only a channel that hasn't shown any in this
         // session, over four playlists in a row (about three seconds), counts as not low latency.
-        if text.contains("#EXTINF") {
-          latestHasPrefetch = text.contains("#EXT-X-TWITCH-PREFETCH:")
-          if text.contains("#EXT-X-TWITCH-PREFETCH:") {
-            prefetchSeen = true
-            playlistsWithoutPrefetch = 0
-            wholeSegments = false
-          } else if !inAdBreak, !text.contains(",Amazon"), !text.localizedCaseInsensitiveContains("stitched") {
-            // (A playlist with ad segments in it doesn't count: an ad at the start of a low-latency
-            // stream is served without the hints too.)
-            playlistsWithoutPrefetch += 1
-            if !prefetchSeen, playlistsWithoutPrefetch >= 4 { wholeSegments = true }
-          }
+        // (Where an ad begins, what's listed ends early: that says nothing about the channel.)
+        let cut = text.contains(LowLatencyPlaylist.cutTag)
+        let prefetch = text.contains("#EXT-X-TWITCH-PREFETCH:")
+        if cut || inAdBreak { adNear = Date() }
+        if text.contains("#EXTINF"), !cut { latestHasPrefetch = prefetch }
+        if prefetch {
+          prefetchSeen = true
+          playlistsWithoutPrefetch = 0
+          wholeSegments = false
+        } else if text.contains("#EXTINF"), !inAdBreak, !cut {
+          playlistsWithoutPrefetch += 1
+          if !prefetchSeen, playlistsWithoutPrefetch >= 4 { wholeSegments = true }
         }
-        let planned = planner.plan(text)
+        let dry = (!clockRunning || stalledSince != nil) && loads.isEmpty && Date().timeIntervalSince(adNear) < 10
+        let planned = planner.plan(text, dry: dry)
         for segment in planned { begin(segment) }
         if !planned.isEmpty { noteNewSegments() }
       }
-      try? await Task.sleep(nanoseconds: UInt64(nextPollDelay() * 1e9))
+      // (Sooner while there's an ad about, and at once when a copy without it has come in.)
+      let wait = Date().timeIntervalSince(adNear) < 0.5 ? 0.3 : nextPollDelay()
+      if let news { await news.rest(seen: seen, upTo: wait) } else { try? await Task.sleep(nanoseconds: UInt64(wait * 1e9)) }
     }
   }
 
@@ -1099,12 +1024,21 @@ final class KestrelEngine: NSObject {
   /// Hands over the frames that can go now: all of the first segment's so far, then the next
   /// segment's once the first is complete (a later segment's frames wait their turn).
   private func pump() {
+    lookForAds()
     if !clockRunning { skipToLiveSegment() }
     while let first = loads.first {
       if !first.frames.isEmpty {
         let frames = first.frames
         first.frames = []
         for frame in frames { enqueue(frame, from: first) }
+      }
+      if !first.finished, first.repeats != nil, !first.planned.live, let start = first.demuxer?.transportStart?.video,
+        timeline.hadAll(from: start, seconds: first.planned.duration)
+      {
+        // All of it's been played already, from another copy: no need to wait for the rest.
+        first.finished = true
+        first.handedOver = true
+        first.task?.cancel()
       }
       if !first.finished, loads.count > 1, readyToHandOver(first, to: loads[1]) {
         // Its frames are all in (it's gone quiet and the next one's frames have started): go on
@@ -1137,6 +1071,20 @@ final class KestrelEngine: NSObject {
       }
     }
     startIfReady()
+  }
+
+  /// A segment that says it's an ad's (Twitch's own label in it), before the playlist does: it and what's
+  /// after it are left out before any of it is shown, and those same ones asked for again as soon as
+  /// there's a copy that has something else there.
+  private func lookForAds() {
+    guard !ignoresAds, let index = loads.firstIndex(where: { $0.demuxer?.twitchInfo?.isAd ?? false }) else { return }
+    let found = loads[index].planned
+    for load in loads[index...] { load.task?.cancel() }
+    loads.removeSubrange(index...)
+    planner.leaveOut(sequence: found.sequence, uri: found.uri)
+    if Date().timeIntervalSince(adNear) > 1 { ActivityLog.shared.add("Kestrel player: left out an ad's segment (by its own label)") }
+    adNear = Date()
+    onAdSeen?()
   }
 
   /// Before the start: once the segment being made already holds the margin's worth of video (from
@@ -1179,6 +1127,11 @@ final class KestrelEngine: NSObject {
   private func readyToHandOver(_ first: SegmentLoad, to next: SegmentLoad) -> Bool {
     guard first.planned.live, let demuxer = first.demuxer, first.received > 0, let quiet = first.lastArrival, !next.frames.isEmpty else { return false }
     let idle = Date().timeIntervalSince(quiet)
+    // (Every quality and every copy carries the same times: joining up says so whichever it's from.)
+    let joined = demuxer.transportReach.flatMap { reach in
+      next.demuxer?.transportStart.flatMap { SegmentDemuxer.joins(end: reach, next: $0, frame: frameLength) }
+    }
+    if joined == true { return idle > 0.05 }
     // The next one at another quality: its frames coming in says nothing about this one's end.
     // Twitch's own quality (the source) is made before the others (transcoded from it, half a
     // second or so behind), so after a switch up the next segment's frames came in while this
@@ -1189,16 +1142,16 @@ final class KestrelEngine: NSObject {
       let inHand = clockRunning ? (bufferAhead ?? 0) : 0
       return idle > 2 || (idle > 0.25 && inHand < Self.handOverReserve)
     }
-    // (A jump in the timeline between them, e.g. to an ad-free copy: they can't join up.)
-    guard !next.planned.discontinuity, let reach = demuxer.transportReach, let start = next.demuxer?.transportStart,
-      let joined = SegmentDemuxer.joins(end: reach, next: start, frame: frameLength)
-    else { return idle > 0.25 }
-    if joined { return idle > 0.05 }
+    // (Only when it's stuck while the next one comes in. With nothing coming in at all, it's the
+    // connection having a moment, and the rest of it is on its way.)
+    let alone = idle > 0.9 || (next.lastArrival.map { $0.timeIntervalSince(quiet) > 0.2 } ?? false)
+    // (A jump in the timeline between them: they can't join up.)
+    if joined == nil || next.planned.discontinuity { return idle > 0.25 && alone }
     // Not joining up: waited for while there's plenty in hand, never into a stall. (The next
     // segment's frames don't count toward what's in hand until it's handed over: waiting the full
     // 0.8 s with about a second in hand ran it dry.) A small skip beats a stall.
     let inHand = clockRunning ? (bufferAhead ?? 0) : 0
-    return idle > handOverWait || (idle > 0.25 && inHand < Self.handOverReserve)
+    return idle > handOverWait || (idle > 0.25 && inHand < Self.handOverReserve && alone)
   }
 
   /// The longest a segment that doesn't yet join up with the next one is waited for (its end may
@@ -1218,30 +1171,22 @@ final class KestrelEngine: NSObject {
   private func enqueue(_ frame: DemuxedFrame, from load: SegmentLoad) {
     if !load.timed {
       load.timed = true
+      load.startPTS = frame.pts
       let isVideo: Bool
       if case .video = frame { isVideo = true } else { isVideo = false }
       let seamsBefore = timeline.unmarkedSeams
-      timeline.beginSegment(firstPTS: frame.pts, isVideo: isVideo, discontinuity: load.planned.discontinuity)
-      if load.planned.discontinuity { waitingForKeyframe = true }
-      // What the segment itself says, every segment (see `inBandAdCovers`).
-      if let info = load.demuxer?.twitchInfo { segmentIsAd = info.isAd }
-      // The live segment being made jumped in time without a word from the playlist, not just
-      // after a switch to or from an ad-free copy: most likely an ad stitched in. Said at once,
-      // so it's covered from its first frame (the playlist marks it two seconds later, and those
-      // seconds of ad showed).
-      // (Only after a real switch of copies is a jump expected: going by any change, the ad cover
-      // coming down too, a second ad right after the first wasn't caught and showed.)
-      // Only when the segment itself says it's no part of the broadcast (Twitch's metadata in it,
-      // read ahead of its first frame: an ad was never ingested from the streamer): the stream's
-      // own jumps (the streamer reconnecting, an encoder restart) were covered as ads for a few
-      // seconds too.
-      if timeline.unmarkedSeams > seamsBefore, load.planned.live, Date().timeIntervalSince(copySwitchedAt) > 3,
-        let time = timeline.lastUnmarkedSeam, let anchor
-      {
-        let info = load.demuxer?.twitchInfo
-        if load.followsSkip, !(info?.isAd ?? false) {
+      let join = timeline.beginSegment(firstPTS: frame.pts, isVideo: isVideo, discontinuity: load.planned.discontinuity, live: true)
+      switch join {
+      case .follows: break
+      case .again:
+        load.repeats = RepeatFilter()
+        ActivityLog.shared.add("Kestrel player: segment \(load.planned.sequence) begins with what's been played already; that's left out")
+      case .joined(let off):
+        waitingForKeyframe = true
+        // (A jump in the live stream the playlist didn't mark.)
+        if load.followsSkip {
           // The start's own skip to the segment being made: nothing to say.
-        } else if load.followsCut, !(info?.isAd ?? false) {
+        } else if load.followsCut {
           // The jump is the end of the segment before, cut short here (it didn't all come in
           // time), not the broadcast: said now and then, and not counted against the streamer.
           cutsSinceSaid += 1
@@ -1251,18 +1196,26 @@ final class KestrelEngine: NSObject {
             cutSaidAt = Date()
             cutsSinceSaid = 0
           }
-        } else if let info, info.isAd {
-          let date = anchor.date.addingTimeInterval(Double(time - anchor.time) / Double(Self.clock))
-          unannouncedSeam = (date, Date())
-          ActivityLog.shared.add(
-            "Kestrel player: the stream jumped to video that never came from the streamer (\(info.streamOffset.map { "\(Int($0))s in" } ?? "an ad")): an ad starting, covered until Twitch marks it")
         } else {
           ActivityLog.shared.add(
-            "Kestrel player: the stream jumped in time, \(info == nil ? "with nothing in it saying it's an ad" : "still the streamer's broadcast") (not covered)")
-          streamSkipped()
+            String(format: "Kestrel player: segment %d doesn't follow on (%+.2f s); joined on", load.planned.sequence, Double(off) / Double(Self.clock)))
+          if timeline.unmarkedSeams > seamsBefore, load.planned.live, Date().timeIntervalSince(adNear) > 10 { streamSkipped() }
         }
       }
     }
+    guard load.repeats != nil else {
+      hand(frame, from: load)
+      return
+    }
+    for (kept, hidden) in load.repeats!.pass(frame, on: timeline) { hand(kept, from: load, hidden: hidden) }
+  }
+
+  /// When a frame `pts` into a segment was broadcast.
+  private func broadcastDate(of pts: Int64, in load: SegmentLoad) -> Date? {
+    load.planned.programDate?.addingTimeInterval(max(0, min(Double(pts - (load.startPTS ?? pts)) / Double(Self.clock), 10)))
+  }
+
+  private func hand(_ frame: DemuxedFrame, from load: SegmentLoad, hidden: Bool = false) {
     switch frame {
     case .video(let video):
       // (Audio only: a picture frame from before the switch isn't shown.)
@@ -1285,14 +1238,13 @@ final class KestrelEngine: NSObject {
       let time = grid.snap(mapped)
       // (Only ever forward: see DecodeClock.)
       let decodeTime = decodeClock.next(min(grid.snap(rawDecode), time), presentation: time)
-      if !load.dated, let date = load.planned.programDate {
+      if !load.dated, let date = broadcastDate(of: video.pts, in: load) {
         load.dated = true
         anchor = (time, date)
       }
-      noteSegmentAd(at: time)
       if clockRunning {
         noteFrameContext(video, from: load)
-        enqueueVideo(video, pts: time, dts: decodeTime, hidden: false)
+        enqueueVideo(video, pts: time, dts: decodeTime, hidden: hidden)
       } else if video.isKeyframe || !heldVideo.isEmpty {
         heldVideo.append((video, time, decodeTime))
         if firstVideoTime == nil { firstVideoTime = time }
@@ -1311,11 +1263,10 @@ final class KestrelEngine: NSObject {
       if newestAudio.map({ time + length > $0 }) ?? true { newestAudio = time + length }
       if audioOnly {
         // The sound is all there is: it marks what's in hand and when it was broadcast.
-        if !load.dated, let date = load.planned.programDate {
+        if !load.dated, let date = broadcastDate(of: audio.pts, in: load) {
           load.dated = true
           anchor = (time, date)
         }
-        noteSegmentAd(at: time)
         if firstVideoTime == nil { firstVideoTime = time }
         if lastVideoTime.map({ time > $0 }) ?? true { lastVideoTime = time }
         if !clockRunning, load.planned.live {
@@ -1976,15 +1927,20 @@ final class KestrelEngine: NSObject {
   private func skipStartSurplus(ahead: Double) -> Bool {
     guard !startSkipDone, let since = playingSince else { return false }
     let elapsed = Date().timeIntervalSince(since)
+    leastAhead = elapsed < 0.3 ? ahead : min(leastAhead, ahead)
     guard elapsed >= 0.7 else { return false }
     startSkipDone = true
-    // (Whole segments: a segment's worth on top, to last until the next one is listed.)
-    let surplus = ahead - catchUp.targetBuffer - (deliversWhole ? Self.segmentLength : 0)
+    // (Whole segments: a segment's worth on top, to last until the next one is listed. By the least
+    // there's been since the start: it comes in bursts, and skipping on one ran it dry.)
+    let surplus = leastAhead - catchUp.targetBuffer - (deliversWhole ? Self.segmentLength : 0)
     guard surplus > 0.12, surplus < 4 else { return false }
     jump(by: surplus)
     ActivityLog.shared.add(String(format: "Kestrel player: skipped %.2f s ahead after the start (no catching up)", surplus))
     return true
   }
+
+  /// The least in hand since the start (see `skipStartSurplus`).
+  private var leastAhead = Double.infinity
 
   /// Moves the playhead straight ahead (picture and sound together), instead of catching up by
   /// playing faster.
@@ -2026,9 +1982,9 @@ final class KestrelEngine: NSObject {
     // it dry in the pause after (three jumps after a break, each followed by a stall).
     let cushion = (inAdBreak ? 2.0 : 0) + longestArrivalGap
     let surplus = ahead - catchUp.targetBuffer - cushion - (deliversWhole ? Self.segmentLength : 0)
-    // Under a second is caught up by playing a little faster instead (a few seconds, not
-    // noticed): a jump that small was a visible hitch in the picture and the sound for very little.
-    guard surplus > 1.0, surplus < 20 else { return }
+    // (A few seconds are made up for by playing a little faster, which isn't noticed: a jump is a
+    // visible hitch in the picture and the sound.)
+    guard surplus > 4, surplus < 20 else { return }
     lastAdJump = now
     // Back from the break: one jump, the rest caught up by playing a little faster.
     if !inAdBreak { jumpAfterAdUntil = nil }
@@ -2206,7 +2162,9 @@ final class KestrelEngine: NSObject {
       // segment being made around ad breaks, sometimes for a while after one ends): it ran dry
       // waiting for a whole segment, which no margin the connection needs would cover. Learned,
       // one such stall put 0.4 s on the latency for the next ten minutes.
-      let twitchsDoing = inAdBreak || (prefetchSeen && !latestHasPrefetch)
+      let twitchsDoing = inAdBreak || Date().timeIntervalSince(adNear) < 5 || (prefetchSeen && !latestHasPrefetch)
+      // (What comes in now is needed: not skipped as more than the margin, if a skip led here.)
+      if Date().timeIntervalSince(lastAdJump) < 5 { jumpAfterAdUntil = nil }
       // Just after Picture in Picture opened or closed, or the app went away or came back: that
       // move held things up for a moment. Learned, one put 0.7 s on the margin (3.9 s behind).
       let screenMoved = Date().timeIntervalSince(lastScreenChange) < 5
@@ -2255,7 +2213,7 @@ final class KestrelEngine: NSObject {
         stalledSince = nil
         setSpeed(1)
         state = .playing
-      } else if Date().timeIntervalSince(since) > 12 {
+      } else if !inAdBreak, Date().timeIntervalSince(max(since, adNear)) > 12 {
         // Nothing for a long while: start over at live.
         ActivityLog.shared.add("Kestrel player: stalled over 12 s; starting again at live")
         restart()
@@ -2697,6 +2655,10 @@ final class SegmentLoad {
   var failed = false
   var timed = false
   var dated = false
+  /// Its first frame's time, as sent.
+  var startPTS: Int64?
+  /// It begins with what's been played already, from another copy: that's left out.
+  var repeats: RepeatFilter?
 
   /// The rendition it's of (a variant's index).
   var rendition = 0

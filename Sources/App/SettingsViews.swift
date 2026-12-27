@@ -5,7 +5,6 @@ struct SettingsView: View {
   @ObservedObject private var account = TwitchAccount.shared
   @ObservedObject private var notifier = LiveNotifier.shared
   @ObservedObject private var instantAlerts = InstantAlerts.shared
-  @State private var imageCacheCleared = false
   @State private var showLogin = false
   @State private var confirmSignOut = false
   @State private var confirmReset = false
@@ -40,33 +39,48 @@ struct SettingsView: View {
 
       Section {
         NavigationLink {
-          PlaybackSettingsView()
-        } label: {
-          SettingsRow(title: "Playback", systemImage: "play.fill", color: .accentTeal,
-            value: settings.kestrelPlayer ? "Kestrel" : "Apple")
-        }
-        NavigationLink {
           AdBlockingView()
         } label: {
-          SettingsRow(title: "Ad blocking", systemImage: "hand.raised.fill", color: .red, value: settings.adBlocking.shortTitle)
+          SettingsRow(title: "Ads", systemImage: "hand.raised.fill", color: .red, value: settings.adBlocking.shortTitle)
         }
-        NavigationLink {
-          PictureInPictureSettingsView()
+        Picker(selection: $settings.smoothLive) {
+          Text("Lowest").tag(false)
+          Text("Smooth").tag(true)
         } label: {
-          SettingsRow(title: "Picture in Picture", systemImage: "pip.fill", color: .blue,
-            value: settings.pipControls ? "With controls" : "Seamless")
+          SettingsRow(title: "Live delay", systemImage: "stopwatch.fill", color: .accentTeal)
         }
-        NavigationLink {
-          RaidSettingsView()
+        Picker(selection: $settings.raidMode) {
+          ForEach(RaidMode.allCases) { mode in Text(mode.title).tag(mode) }
         } label: {
-          SettingsRow(title: "Raids", systemImage: "person.3.fill", color: .purple, value: settings.raidMode.shortTitle)
+          SettingsRow(title: "Raids", systemImage: "person.3.fill", color: .purple)
         }
-        NavigationLink {
-          ChatSettingsView()
-        } label: {
-          SettingsRow(title: "Chat", systemImage: "bubble.left.and.bubble.right.fill", color: .green,
-            value: "\(Int(settings.chatFontSize)) pt")
+        Stepper(value: $settings.chatFontSize, in: 12...22, step: 1) {
+          SettingsRow(title: "Chat text", systemImage: "textformat.size", color: .green, value: "\(Int(settings.chatFontSize)) pt")
         }
+      } header: {
+        Text("Live streams")
+      } footer: {
+        Text("Lowest is about a second behind live. Smooth keeps a little over two seconds in hand, for shaky connections.")
+      }
+
+      Section {
+        Toggle("Background audio", isOn: $settings.backgroundAudio)
+        Toggle("Play and pause in Picture in Picture", isOn: $settings.pipControls)
+        Toggle("Every multi-view stream in Picture in Picture", isOn: $settings.multiviewPiPAll).disabled(!settings.pipControls)
+        Toggle("Sharpen the picture", isOn: $settings.enhancePicture)
+      } header: {
+        Text("Watching")
+      } footer: {
+        Text("Without play and pause, the stream comes back from Picture in Picture with no moment of black. Sharpening cleans up low qualities shown big, for a little more battery.")
+      }
+
+      Section {
+        Toggle("Unmute past broadcasts", isOn: $settings.unmuteVODs)
+        Toggle("Skip parts without sound", isOn: $settings.skipMutedParts)
+      } header: {
+        Text("Videos")
+      } footer: {
+        Text("Twitch mutes copyrighted music but keeps the original sound for a day or two: that plays wherever it's still there. The parts that stay muted can be skipped.")
       }
 
       Section {
@@ -94,18 +108,11 @@ struct SettingsView: View {
         } label: {
           SettingsRow(title: "Activity log", systemImage: "list.bullet.rectangle", color: .gray)
         }
-        Button {
-          ImagePipeline.shared.clear()
-          imageCacheCleared = true
-        } label: {
-          SettingsRow(title: imageCacheCleared ? "Image cache cleared" : "Clear image cache", systemImage: "photo.stack", color: .gray)
+        Toggle("Statistics over the video", isOn: $settings.showVideoStats)
+        Picker("Player", selection: $settings.kestrelPlayer) {
+          Text("Kestrel").tag(true)
+          Text("Apple").tag(false)
         }
-        .disabled(imageCacheCleared)
-      } footer: {
-        Text("Kestrel \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
-      }
-
-      Section {
         Button(role: .destructive) {
           confirmReset = true
         } label: {
@@ -116,8 +123,10 @@ struct SettingsView: View {
           }
         }
         .disabled(resetting)
+      } header: {
+        Text("If something's wrong")
       } footer: {
-        Text("Erases everything Kestrel has stored on this iPhone: your Twitch login, follows added in Kestrel, watch progress, search history, settings and caches. Kestrel closes when it's done; open it again to start fresh.")
+        Text("Apple's player is several seconds further behind live, for a stream that misbehaves in Kestrel's. Reset erases everything stored on this iPhone: your login, follows added in Kestrel, watch progress, history, settings and pictures.\n\nKestrel \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
       }
       Section { MiniPlayerSpacer() }
     }
@@ -174,118 +183,6 @@ struct SettingsRow: View {
   }
 }
 
-struct PlaybackSettingsView: View {
-  @EnvironmentObject private var settings: AppSettings
-
-  var body: some View {
-    Form {
-      Section {
-        Picker("Player", selection: $settings.kestrelPlayer) {
-          Text("Kestrel").tag(true)
-          Text("Apple").tag(false)
-        }
-        if settings.kestrelPlayer {
-          Picker("Live delay", selection: $settings.smoothLive) {
-            Text("Lowest").tag(false)
-            Text("Smooth").tag(true)
-          }
-        }
-      } footer: {
-        Text("Kestrel's own player downloads each piece of the stream while it's still being made and shows it as it arrives, aiming at about a second behind live. Apple's player is further behind (several seconds) but is there if a stream misbehaves. Applies from the next stream you open, multi-view included. Its audio compressor (the waveform button on the video) evens out the volume, as FrankerFaceZ's does.\n\nLive delay: Lowest keeps about a second of video in hand, as close to live as the stream allows; when Twitch's delivery pauses for longer than that, the picture waits a moment. Smooth keeps a little over two seconds, as Twitch's website does, and rides those pauses out. It still learns more when a stream needs it.")
-      }
-      Section {
-        Toggle("Enhance picture", isOn: $settings.enhancePicture)
-      } footer: {
-        Text("When the stream is shown bigger than it is (a low quality, or the big screen), evens out its compression speckle and blocking and sharpens it up to the size it's shown at with Apple's MetalFX. Uses a little more battery. Not in Picture in Picture. With Kestrel's player, iOS 17.4 or later.")
-      }
-      Section {
-        Toggle("Unmute past broadcasts", isOn: $settings.unmuteVODs)
-      } footer: {
-        Text("Twitch mutes parts of past broadcasts for copyrighted music but keeps the original sound around for a while (often a day or two). Kestrel plays the original wherever Twitch still has it and the muted part where it doesn't. Applies from the next one you open.")
-      }
-      Section {
-        Toggle("Background audio", isOn: $settings.backgroundAudio)
-      } footer: {
-        Text("Keeps the sound playing when you leave Kestrel or lock the phone.")
-      }
-      Section {
-        Toggle("Video stats", isOn: $settings.showVideoStats)
-      } footer: {
-        Text("Quality, latency, buffer and more over the video (also in the player's gear menu). Streams start at the highest quality; pick Auto in the gear menu and they start on Auto from then on.")
-      }
-      Section { MiniPlayerSpacer() }
-    }
-    .environment(\.defaultMinListRowHeight, 1)
-    .navigationTitle("Playback")
-  }
-}
-
-struct PictureInPictureSettingsView: View {
-  @EnvironmentObject private var settings: AppSettings
-
-  var body: some View {
-    Form {
-      Section {
-        Toggle("Playback controls", isOn: $settings.pipControls)
-      } footer: {
-        Text("On: the regular window with play and pause; the picture can show black for a moment when you come back to the app. Off: no buttons in the window, but the stream comes back without the black (pause from the lock screen, Control Center or headphones). For both players. Applies from the next stream you open.")
-      }
-      if settings.kestrelPlayer {
-        Section {
-          Toggle("Multi-view: all streams together", isOn: $settings.multiviewPiPAll)
-        } footer: {
-          Text(
-            "Multi-view's Picture in Picture shows every stream at once, laid out as on screen (experimental). Off, or with Playback controls off, it shows the picked stream. The window has play and pause."
-          )
-        }
-      }
-      Section { MiniPlayerSpacer() }
-    }
-    .environment(\.defaultMinListRowHeight, 1)
-    .navigationTitle("Picture in Picture")
-  }
-}
-
-struct RaidSettingsView: View {
-  @EnvironmentObject private var settings: AppSettings
-
-  var body: some View {
-    Form {
-      Section {
-        Picker("When a channel raids", selection: $settings.raidMode) {
-          ForEach(RaidMode.allCases) { mode in Text(mode.title).tag(mode) }
-        }
-        .pickerStyle(.inline)
-        .labelsHidden()
-      } header: {
-        Text("When the channel you're watching raids another")
-      } footer: {
-        Text("Follow automatically counts down like Twitch, then takes you to the raided channel (tap Stay to remain). Ask me shows the raided channel with a Watch button. Off ignores raids.")
-      }
-      Section { MiniPlayerSpacer() }
-    }
-    .environment(\.defaultMinListRowHeight, 1)
-    .navigationTitle("Raids")
-  }
-}
-
-struct ChatSettingsView: View {
-  @EnvironmentObject private var settings: AppSettings
-
-  var body: some View {
-    Form {
-      Section {
-        Stepper(value: $settings.chatFontSize, in: 12...22, step: 1) {
-          LabeledContent("Text size", value: "\(Int(settings.chatFontSize)) pt")
-        }
-      }
-      Section { MiniPlayerSpacer() }
-    }
-    .environment(\.defaultMinListRowHeight, 1)
-    .navigationTitle("Chat")
-  }
-}
-
 struct NotificationSettingsView: View {
   @ObservedObject private var notifier = LiveNotifier.shared
   @ObservedObject private var instantAlerts = InstantAlerts.shared
@@ -332,7 +229,7 @@ struct AdBlockingView: View {
           Label(
             account.hasTurbo == true
               ? "You have Turbo, so Twitch shows you no ads anywhere: Kestrel plays straight from Twitch."
-              : "On channels you're subscribed to, Twitch shows you no ads, so Kestrel plays those straight from Twitch (every quality, Twitch's own low latency). The setting below is for everything else.",
+              : "On channels you're subscribed to, Twitch shows you no ads, so Kestrel plays those straight from Twitch. This is for everything else.",
             systemImage: "checkmark.seal.fill"
           )
           .font(.footnote)
@@ -340,40 +237,9 @@ struct AdBlockingView: View {
       }
 
       Section {
-        choice(.automatic, title: "Automatic", detail: "The ad-free server that answers first (recommended)")
-        choice(.customProxy, title: "My own proxy", detail: "An HTTP proxy in a country without Twitch ads")
-        choice(.basic, title: "Basic", detail: "No server: skip ad breaks Kestrel can see, hide the rest")
+        ForEach(AdBlocking.allCases, id: \.self) { choice($0) }
       } footer: {
-        Text("Ad-free servers ask Twitch for the stream from a country where Twitch doesn't run ads (the TTV LOL PRO v1 servers). Only the playlist request goes through them; the video comes straight from Twitch at full quality. Applies to the next stream you open.")
-      }
-
-      Section {
-        Toggle("Twitch servers near me", isOn: $settings.nearbyServers)
-      } footer: {
-        Text("Twitch serves an ad-free server's stream from its own servers near that server (usually in Europe), which adds delay and can limit quality far from there. With this on, Kestrel moves the stream to Twitch's servers near you when they accept it. Video stats show which are in use.")
-      }
-
-      Section {
-        ForEach(AdFreeProxy.all, id: \.host) { server in
-          Button {
-            settings.adBlocking = .server(server.host)
-          } label: {
-            HStack {
-              VStack(alignment: .leading, spacing: 2) {
-                Text(server.host).foregroundColor(.primary)
-                Text(serverDetail(server)).font(.caption).foregroundColor(.secondary)
-              }
-              Spacer()
-              if settings.adBlocking == .server(server.host) {
-                Image(systemName: "checkmark").foregroundColor(.accentTeal)
-              }
-            }
-          }
-        }
-      } header: {
-        Text("Or pick a server")
-      } footer: {
-        Text("If the chosen server is down, Kestrel tries the others.")
+        Text("The other servers are volunteers', most of them in Russia. They see which channel you open and your IP address, never your Twitch account, and the video always comes from Twitch. Applies from the next stream you open.")
       }
 
       if settings.adBlocking == .customProxy {
@@ -393,28 +259,22 @@ struct AdBlockingView: View {
         } header: {
           Text("Your proxy")
         } footer: {
-          Text("The stream's token and address always go through it (a few small requests when a stream starts); the video, recordings and downloads never do. The playlists (asked for every second or so): During ad breaks sends them through it only from the moment a break shows until shortly after (a couple of hundred KB a break, with Kestrel's player); Always, the whole time (about 20 MB an hour); Never, not at all. The test asks Twitch for a stream through it and without it, and shows the address Twitch saw each time.")
+          Text("Only the few small requests that open a stream always go through it; the video never does. Twitch decides about ads by where its playlists are asked for from: During ad breaks sends those through it only while there's one about.")
         }
       }
     }
-    .navigationTitle("Ad blocking")
+    .navigationTitle("Ads")
     .navigationBarTitleDisplayMode(.inline)
   }
 
-  private func serverDetail(_ server: AdFreeProxy) -> String {
-    var parts = ["Twitch sees: \(server.country)"]
-    if server.host == AdFreeProxy.lastWorkingHost { parts.append("last used") }
-    return parts.joined(separator: " · ")
-  }
-
-  private func choice(_ value: AdBlocking, title: String, detail: String) -> some View {
+  private func choice(_ value: AdBlocking) -> some View {
     Button {
       settings.adBlocking = value
     } label: {
       HStack {
         VStack(alignment: .leading, spacing: 2) {
-          Text(title).foregroundColor(.primary)
-          Text(detail).font(.caption).foregroundColor(.secondary)
+          Text(value.title).foregroundColor(.primary)
+          Text(value.detail).font(.caption).foregroundColor(.secondary)
         }
         Spacer()
         if settings.adBlocking == value {

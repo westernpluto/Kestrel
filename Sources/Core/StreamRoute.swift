@@ -24,7 +24,7 @@ enum StreamRoute: Equatable, Sendable {
     switch self {
     case .twitchAdFree(let reason): return "none needed (\(reason))"
     case .adFreeServer(let host): return "ad-free server \(host)"
-    case .twitch: return "Kestrel filter"
+    case .twitch: return "a copy without it when one starts"
     }
   }
 
@@ -37,7 +37,7 @@ enum StreamRoute: Equatable, Sendable {
     case .adFreeServer(let host): return "ad-free server \(host)"
     case .twitch:
       return adFreeForAdsOnly
-        ? "straight from Twitch (an ad-free server's copy only during an ad)" : "straight from Twitch (Kestrel's ad filter)"
+        ? "straight from Twitch (a copy through an ad-free server only during an ad)" : "straight from Twitch"
     }
   }
 }
@@ -188,7 +188,7 @@ enum MasterPlaylistFetch {
         }
       }
       if let proxied = await AdFreeProxy.fetchMaster(
-        login: login, codecs: codecs, lowLatency: lowLatency, hosts: proxies, http: http, log: log)
+        login: login, codecs: codecs, lowLatency: lowLatency, hosts: proxies, http: http, tokens: tokens, log: log)
       {
         var nearby = NearbyPlaylists.freshHost
         if nearby == nil, let probe { nearby = await NearbyPlaylists.value(of: probe, waitingUpTo: 0.7) }
@@ -213,7 +213,7 @@ enum MasterPlaylistFetch {
     async throws -> (String, URL)
   {
     let url = Usher.live(login: login, token: token, codecs: codecs, lowLatency: lowLatency)
-    let (data, response) = try await http.data(for: Usher.playlistRequest(url))
+    let (data, response) = try await http.data(for: Usher.playlistRequest(url), againAfter: 0.5)
     guard response.statusCode == 200, HLS.looksLikePlaylist(data), let text = String(data: data, encoding: .utf8) else {
       throw response.statusCode == 404 ? StreamSession.StartError.offline : StreamSession.StartError.usher(response.statusCode)
     }

@@ -246,9 +246,7 @@ enum VideoMenu {
       }
       items.append(
         UIMenu(
-          title: store.downloaded(video.id) != nil ? "Download again" : "Download",
-          subtitle: "To watch offline, in Recordings",
-          image: UIImage(systemName: "arrow.down.circle"), children: choices))
+          title: store.downloaded(video.id) != nil ? "Save again" : "Save to watch offline", options: .displayInline, children: choices))
     }
     return UIMenu(children: items)
   }

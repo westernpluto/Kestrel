@@ -255,12 +255,17 @@ final class AudioOutput {
     idleTask?.cancel()
     idleTask = Task { @MainActor [weak self] in
       try? await Task.sleep(nanoseconds: 3_000_000_000)
+      // (Not while an ad's waited out in the background: with the sound off, iOS would put the app to
+      // sleep there, and the stream never came back.)
+      while let output = self, output.staysOn, !Task.isCancelled { try? await Task.sleep(nanoseconds: 1_000_000_000) }
       guard let self, !Task.isCancelled, !self.wantsPlaying, self.engine.isRunning else { return }
       self.engine.pause()
     }
   }
 
   private var idleTask: Task<Void, Never>?
+  /// Kept running through a pause (see `pause`).
+  var staysOn = false
 
   /// The speed (pitch kept): changes smoothly while it plays.
   func setSpeed(_ rate: Float) {

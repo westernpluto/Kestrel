@@ -18,10 +18,6 @@ final class KestrelController {
   /// The audio-only rendition, when Twitch offers one (not for multi-view's tiles).
   private var audioIndex: Int?
   private var variants: [HLSVariant] = []
-  private var adTimeline = AdTimeline()
-  /// Twitch sends this account no ads here (subscribed, Turbo): a jump in the stream is the
-  /// broadcast's own (the streamer reconnecting), not an ad, and isn't covered.
-  private var accountAdFree = false
   /// Straight from Twitch, with an ad-free server's copy only during an ad (Automatic).
   private var adFreeForAdsOnly = false
   private var stopped = false
@@ -51,18 +47,12 @@ final class KestrelController {
     config.allowLowQualityBackup = AppSettings.shared.allowLowQualityBackup
     config.adFreeProxies = adFreeProxies ?? AppSettings.shared.adFreeProxyHosts
     // Straight from Twitch, from its servers near the viewer, with an ad-free server's copy only
-    // during a stitched ad (a server picked by hand is used throughout). Through an ad-free server
-    // from the start, Twitch's server near a viewer in America turned the stream away (403) and the
-    // video came from Europe: latency up to 5 s, a quality lower, stalls (in the background most).
-    // Straight from Twitch it's steady at about a second and a half, and the breaks Twitch
-    // announces leave the stream itself clean (low latency kept through them: see below).
-    if case .automatic = AppSettings.shared.adBlocking { config.adFreeServersForAdsOnly = true }
-    // Low latency through ad breaks: this player hides any ad video it's handed (see apply), so
-    // the newest segment isn't held back (that stalled it at every break).
-    config.lowLatencyThroughAds = true
+    // during a stitched ad. Through an ad-free server from the start, Twitch's server near a viewer in
+    // America turned the stream away (403) and the video came from Europe: latency up to 5 s, a quality
+    // lower, stalls (in the background most). Straight from Twitch it's steady at about a second and a half.
+    config.adFreeServersForAdsOnly = AppSettings.shared.adBlocking == .automatic
     config.proxyPlaylistsDuringAds = AppSettings.shared.proxyPlaylistsDuringAds
     config.checkAccountFirst = TwitchAuth.shared.session != nil
-    config.nearbyServers = AppSettings.shared.nearbyServers
     return config
   }
 
@@ -136,6 +126,9 @@ final class KestrelController {
       engine.decodesHereInApp = model?.isTile != true
       engine.sharesConnections = model?.isTile != true
       engine.channelKey = login.lowercased()
+      engine.news = session.news
+      engine.onAdSeen = { [weak session] in Task { await session?.adSeen() } }
+      engine.ignoresAds = accountAdFree
       engine.renditionHeights = Dictionary(variants.enumerated().map { ($0.offset, $0.element.height) }, uniquingKeysWith: { a, _ in a })
       engine.onState = { [weak self] state in self?.engineState(state) }
       engine.setMuted(userMuted)
@@ -196,6 +189,7 @@ final class KestrelController {
 
   private func engineState(_ state: KestrelEngine.State) {
     guard let model else { return }
+    showAd()
     switch state {
     case .starting:
       model.isBuffering = true
@@ -238,27 +232,27 @@ final class KestrelController {
     }
   }
 
+  /// Twitch sends this account no ads here (subscribed, Turbo).
+  private var accountAdFree = false
+
   private func apply(_ update: LowLatencyUpdate) {
-    adTimeline = update.ads
     accountAdFree = update.accountAdFree
-    // The video now comes from somewhere else (an ad-free copy standing in for an ad, or back from
-    // it): a gap at the switch isn't the connection's, so it doesn't lower the quality or raise
-    // the margin.
-    if Self.source(of: update.state) != Self.source(of: model?.adState ?? .none) { engine?.sourceChanged() }
+    engine?.ignoresAds = accountAdFree
+    engine?.setAds(update.state)
     model?.adState = update.state
-    // Any ad break: replaced, looked for or covered (an ad-free copy, or hidden), and also one
-    // Twitch sends only to its own player ("skipped": its prefetch hints are held back meanwhile,
-    // so the video comes in whole segments).
-    switch update.state {
-    case .replaced, .searching, .covering, .skipped: engine?.setAdBreak(true)
-    case .none: engine?.setAdBreak(false)
-    }
+    // (Twitch's own planned end, and how long the stream then takes to be back here: its next piece is
+    // only listed once it's whole, and then it has to come in. 4.6 s on average, measured on seven.)
+    model?.adsUntil = update.adsUntil.map { $0.addingTimeInterval(4.5) }
+    showAd()
   }
 
-  /// Which stream the video comes from in this state: Twitch's own, or an ad-free copy.
-  private static func source(of state: AdState) -> Int {
-    if case .replaced = state { return 1 }
-    return 0
+  /// Nothing to play until the ad's over or there's a copy without it: said over the picture, which
+  /// stays where it was. (Never while something plays: the ad itself is never handed to the player.)
+  private func showAd() {
+    guard let model, let engine else { return }
+    let waiting = (model.adState == .searching || model.adState == .covering) && engine.state != .playing && !engine.settling
+    guard waiting != model.coveringAd else { return }
+    withAnimation(.easeInOut(duration: 0.25)) { model.coveringAd = waiting }
   }
 
   func stop() {
@@ -288,40 +282,7 @@ final class KestrelController {
   func tick() {
     guard let model, let engine else { return }
     model.setLatency(engine.latency)
-    // (Ad times are on the stream's own clock: uncorrected.)
-    let latency = engine.rawLatency
-    // Only when no ad-free copy was found does the player get ad video: hidden and muted then.
-    // The frame on screen, by the stream's clock (paused too: the frame it's paused on).
-    let playing = engine.shownDate ?? latency.map { Date().addingTimeInterval(-$0) }
-    // An ad's marked times, or an unmarked jump in the stream (most likely an ad starting) until
-    // the playlist has had time to say (see AdCovering).
-    // Looked at twice a second, so the cover goes up for what will be on screen by the next look,
-    // not just what is now: the first half second of an ad showed (and was heard) before, and more
-    // while the cover faded in. It comes down once the ad's actually over.
-    let seam = accountAdFree ? nil : engine.unannouncedSeam
-    let soon = playing.map { $0.addingTimeInterval(Self.coverAhead) }
-    let inBand = !accountAdFree && [playing, soon].contains { $0.map(engine.inBandAdCovers) ?? false }
-    let inAd = inBand || AdCovering.covered(playing: playing, now: Date(), ads: adTimeline, seam: seam)
-      || (soon != nil && AdCovering.covered(playing: soon, now: Date(), ads: adTimeline, seam: seam))
-    if !inAd { engine.noteCleanPicture() }
-    if inAd != model.coveringAd {
-      // The cover goes up over the stream's last frame: at once (fading in, the ad showed through),
-      // and fades away when it's over.
-      if inAd {
-        model.adStill = engine.cleanStill
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) { model.coveringAd = true }
-      } else {
-        withAnimation(.easeInOut(duration: 0.35)) { model.coveringAd = false }
-      }
-      // Into or out of a covered ad: the switch between the stream and the ad (and back) isn't
-      // the connection's, so a hiccup there doesn't lower the quality or raise the margin (the
-      // stream came back with a stall and a restart after ads). (Not a switch of copies: the
-      // video still comes from where it did.)
-      engine.sourceChanged(copySwitch: false)
-    }
-    engine.setMuted(inAd || userMuted)
+    showAd()
     // Auto says what it's playing now ("Auto · 720p60"), in the menu and on its button.
     if engine.autoQuality, variants.indices.contains(engine.rendition), let last = model.qualities.last, last.id == nil {
       let label = "Auto · \(variants[engine.rendition].label)"
@@ -332,9 +293,6 @@ final class KestrelController {
   }
 
   private var pendingMaxHeight: Int?
-
-  /// How far ahead the ad cover looks (`tick`): the time between looks and a little more.
-  static let coverAhead: TimeInterval = 0.65
 
   /// Multi-view sizes each tile's quality to its picture (and lower while it's out of sight): the
   /// best that's no taller than this; nil, the best that plays smoothly again.
@@ -556,7 +514,7 @@ final class KestrelController {
 
   func setMuted(_ muted: Bool) {
     userMuted = muted
-    engine?.setMuted(muted || (model?.coveringAd ?? false))
+    engine?.setMuted(muted)
   }
 
   func setVolume(_ value: Float) {
@@ -648,9 +606,9 @@ final class KestrelController {
     switch model?.adState ?? .none {
     case .none: break
     case .skipped: lines.append(StatLine(label: "Ads", value: "break for Twitch's own player only (stream clean)"))
-    case .searching: lines.append(StatLine(label: "Ads", value: "ad break: finding an ad-free copy"))
-    case .replaced(let copy): lines.append(StatLine(label: "Ads", value: "ad break: ad-free copy (\(copy))"))
-    case .covering: lines.append(StatLine(label: "Ads", value: "ad break: covered"))
+    case .searching: lines.append(StatLine(label: "Ads", value: "one's on, looking for a copy without it"))
+    case .replaced(let copy): lines.append(StatLine(label: "Ads", value: "one's on, playing a copy without it (\(copy))"))
+    case .covering: lines.append(StatLine(label: "Ads", value: "one's on, waited out (still looking)"))
     }
     return lines
   }

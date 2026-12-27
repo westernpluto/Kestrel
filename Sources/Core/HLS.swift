@@ -372,6 +372,13 @@ struct HLSDateRange {
   var cls: String
   var start: Date?
   var duration: Double?
+  /// Which of the break's ads it is (from 0), how many there are, and how long the whole break is
+  /// planned to be, where Twitch says. (Each ad of a break is only marked once it starts.)
+  var position: Int? = nil
+  var count: Int? = nil
+  var planned: Double? = nil
+  /// In the middle of the broadcast, for everyone watching; not the one a visit begins with.
+  var isMidroll = false
   var isAd: Bool {
     cls == "twitch-stitched-ad" || id.hasPrefix("stitched-ad") || cls == "twitch-maf-ad" || cls == "live-video-net-stitched-ad"
   }
@@ -379,6 +386,22 @@ struct HLSDateRange {
     guard let start else { return false }
     let end = start.addingTimeInterval(duration ?? 30)
     return date >= start.addingTimeInterval(-0.05) && date < end
+  }
+
+  /// When the break this ad is part of ends, as well as can be told from `all` the marks.
+  func breakEnd(among all: [HLSDateRange]) -> Date? {
+    guard let start else { return nil }
+    let own = start.addingTimeInterval(duration ?? 30)
+    guard let position, let count, let planned, position + 1 < count, planned > 0 else { return own }
+    // How much of the break was before this ad: the earlier ads' own lengths, where they're still
+    // marked, otherwise an even share of it.
+    let earlier = all.filter { other in
+      guard let at = other.start, let q = other.position else { return false }
+      return other.count == count && other.planned == planned && q < position && at < start
+        && start.timeIntervalSince(at) < planned + 5
+    }
+    let before = earlier.count == position ? earlier.reduce(0) { $0 + ($1.duration ?? 30) } : planned * Double(position) / Double(count)
+    return max(own, start.addingTimeInterval(planned - before))
   }
 }
 
@@ -391,6 +414,8 @@ struct HLSSegment: Equatable {
   var map: String?
   var isPrefetch: Bool
   var isAd: Bool
+  /// Its number in the playlist (see `BroadcastLine` for the one it's handed out with).
+  var sequence = 0
   var end: Date? { pdt?.addingTimeInterval(duration) }
 }
 
@@ -401,6 +426,12 @@ struct HLSMediaPlaylist {
   var dateRanges: [HLSDateRange] = []
   var hasAdSignifier = false
   var isEnded = false
+  /// The broadcast's own number for its first piece listed here, the same in every copy.
+  var liveSequence: Int?
+  /// What comes next is an ad, and was left out (see `keepBroadcast`).
+  var cut = false
+  /// How many lines the picture has, where a copy in another quality stands in (Kestrel's own note).
+  var height: Int?
 
   var regularSegments: [HLSSegment] { segments.filter { !$0.isPrefetch } }
   var adDateRanges: [HLSDateRange] { dateRanges.filter { $0.isAd } }
@@ -426,9 +457,78 @@ struct HLSMediaPlaylist {
     }
   }
 
+  /// The same, for one in the middle of the broadcast.
+  var midrollMarked: Bool {
+    guard let edge = liveEdge else { return false }
+    return adDateRanges.contains { range in
+      guard range.isMidroll, let start = range.start else { return false }
+      return start <= edge.addingTimeInterval(4) && start.addingTimeInterval(range.duration ?? 30) > edge.addingTimeInterval(-0.5)
+    }
+  }
+
+  /// An ad's marked over pieces that are still the broadcast's: Twitch gives this one to its own
+  /// player separately, and nothing in the stream changes.
+  var adIsElsewhere: Bool {
+    regularSegments.contains { segment in
+      guard !segment.isAd, let at = segment.pdt else { return false }
+      return adDateRanges.contains { Self.inside($0, at) }
+    }
+  }
+
   /// No stitched ad segments (used to decide whether a backup copy is usable). Markers are fine.
   var isClean: Bool {
     !segments.contains { $0.isAd }
+  }
+
+  /// There was an ad, and the newest video is the stream's own again.
+  var adIsOver: Bool {
+    guard !isClean, let last = segments.last, let finished = regularSegments.last else { return false }
+    return !last.isAd && !finished.isAd
+  }
+
+  /// The broadcast goes on in the piece being made: there's no hurry to get the next from elsewhere.
+  var goesOn: Bool { segments.contains { $0.isPrefetch && !$0.isAd } }
+
+  /// When the ad break is over, by Twitch's clock: the whole break, not only the ad that's on, where
+  /// Twitch says how long it's planned to be.
+  var adsUntil: Date? {
+    let marks = adDateRanges
+    return marks.compactMap { $0.breakEnd(among: marks) }.max()
+  }
+
+  private static func inside(_ range: HLSDateRange, _ at: Date) -> Bool {
+    guard let start = range.start else { return false }
+    return at >= start.addingTimeInterval(-0.3) && at < start.addingTimeInterval((range.duration ?? 30) - 0.3)
+  }
+
+  /// One in the middle of a broadcast is marked a few seconds ahead, with when it starts: what's
+  /// listed as being made from there on is the ad already, though the playlist only says so once
+  /// it's done, two seconds later. (Not where the broadcast goes on under the mark: see
+  /// `adIsElsewhere`.)
+  mutating func markAnnouncedAds() {
+    let coming = adDateRanges.filter { range in
+      range.isMidroll
+        && !segments.contains { !$0.isPrefetch && $0.title.hasPrefix("live") && $0.pdt.map { Self.inside(range, $0) } ?? false }
+    }
+    guard !coming.isEmpty else { return }
+    var previous = false
+    for index in segments.indices {
+      if segments[index].isPrefetch, let at = segments[index].pdt, previous || coming.contains(where: { Self.inside($0, at) }) {
+        segments[index].isAd = true
+      }
+      previous = segments[index].isAd
+    }
+  }
+
+  /// Only the last stretch of the broadcast itself: the ads out, and what was before one that's over.
+  mutating func keepBroadcast() {
+    let end = segments.lastIndex { !$0.isAd }.map { $0 + 1 } ?? 0
+    if end < segments.count { cut = true }
+    segments.removeSubrange(end...)
+    let from = segments.lastIndex { $0.isAd }.map { $0 + 1 } ?? 0
+    // (How many pieces of the broadcast an ad between two of them took the place of isn't said.)
+    if segments[..<from].contains(where: { !$0.isAd }) { liveSequence = nil }
+    segments.removeSubrange(..<from)
   }
 
   static func parse(_ text: String, base: URL?) -> HLSMediaPlaylist {
@@ -463,13 +563,19 @@ struct HLSMediaPlaylist {
           playlist.targetDuration = HLS.sane(Double(line.dropFirst("#EXT-X-TARGETDURATION:".count)), or: 6)
         } else if line.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") {
           playlist.mediaSequence = Int(line.dropFirst("#EXT-X-MEDIA-SEQUENCE:".count)) ?? 0
+        } else if line.hasPrefix("#EXT-X-TWITCH-LIVE-SEQUENCE:") {
+          playlist.liveSequence = Int(line.dropFirst("#EXT-X-TWITCH-LIVE-SEQUENCE:".count))
         } else if line.hasPrefix("#EXT-X-MAP:") {
           if let uri = HLS.attributes(Substring(line))["URI"] { currentMap = HLS.resolve(Substring(uri), base: base) }
         } else if line.hasPrefix("#EXT-X-DATERANGE:") {
           let a = HLS.attributes(Substring(line))
           let range = HLSDateRange(
             id: a["ID"] ?? "", cls: a["CLASS"] ?? "", start: a["START-DATE"].flatMap(HLSDate.parse),
-            duration: (a["DURATION"].flatMap(Double.init) ?? a["PLANNED-DURATION"].flatMap(Double.init)).map { HLS.sane($0, or: 0) })
+            duration: (a["DURATION"].flatMap(Double.init) ?? a["PLANNED-DURATION"].flatMap(Double.init)).map { HLS.sane($0, or: 0) },
+            position: a["X-TV-TWITCH-AD-POD-POSITION"].flatMap(Int.init),
+            count: a["X-TV-TWITCH-AD-POD-LENGTH"].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil },
+            planned: a["X-TV-TWITCH-AD-POD-FILLED-DURATION"].flatMap(Double.init).flatMap { $0 > 0 && $0 < 600 ? $0 : nil },
+            isMidroll: a["X-TV-TWITCH-AD-ROLL-TYPE"] == "MIDROLL")
           playlist.dateRanges.append(range)
         } else if line.hasPrefix("#EXT-X-TWITCH-PREFETCH:") {
           let uri = HLS.resolve(line.dropFirst("#EXT-X-TWITCH-PREFETCH:".count), base: base)
@@ -483,6 +589,8 @@ struct HLSMediaPlaylist {
               uri: uri, duration: duration, title: "", pdt: pdt,
               discontinuity: false, map: currentMap, isPrefetch: true,
               isAd: false))
+        } else if line.hasPrefix("#EXT-X-KESTREL-HEIGHT:") {
+          playlist.height = Int(line.dropFirst("#EXT-X-KESTREL-HEIGHT:".count))
         } else if line.hasPrefix("#EXT-X-ENDLIST") {
           playlist.isEnded = true
         }
@@ -524,6 +632,7 @@ struct HLSMediaPlaylist {
         !segment.isPrefetch && playlist.hasAdSignifier && !title.hasPrefix("live") && (anyLiveTitle || !title.isEmpty)
       if byTitle || byURL || byLiveTitle { segment.isAd = true }
       if segment.isPrefetch, index > 0, playlist.segments[index - 1].isAd { segment.isAd = true }
+      segment.sequence = playlist.mediaSequence + index
       playlist.segments[index] = segment
     }
     return playlist

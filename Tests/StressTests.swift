@@ -262,7 +262,16 @@ func testParsersOnDamagedInput() {
     // Playlists.
     _ = HLSMediaPlaylist.parse(text, base: base)
     _ = HLSMaster.parse(text, base: base)
-    _ = LowLatencyPlaylist.filter(text, base: base ?? URL(fileURLWithPath: "/"), dropPrefetch: round % 2 == 0)
+    var list = HLSMediaPlaylist.parse(text, base: base)
+    list.markAnnouncedAds()
+    var line = BroadcastLine()
+    for from in 0..<3 {
+      var next = list
+      line.number(&next, from: from % 2, fresh: round % 2 == 0)
+      var planner = LiveSegmentPlanner(startBack: from)
+      _ = planner.plan(LowLatencyPlaylist.text(next), dry: round % 3 == 0)
+    }
+    _ = LowLatencyPlaylist.filter(text, base: base ?? URL(fileURLWithPath: "/"))
     // Chat, raids, the local server's requests.
     if let message = IRCMessage.parse(text) { _ = ChatMessage(irc: message) }
     _ = ChatMessage.parseEmotes(text)

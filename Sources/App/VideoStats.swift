@@ -24,9 +24,9 @@ extension AdState {
     switch self {
     case .none: return "none"
     case .skipped: return "client-side break, skipped"
-    case .searching: return "stitched ad, looking for an ad-free copy"
-    case .replaced(let copy): return "ad-free copy (\(copy))"
-    case .covering: return "stitched ad, hidden and muted"
+    case .searching: return "one's on, looking for a copy without it"
+    case .replaced(let copy): return "one's on, playing a copy without it (\(copy))"
+    case .covering: return "one's on, waited out"
     }
   }
 }

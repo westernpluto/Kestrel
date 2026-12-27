@@ -21,6 +21,8 @@ final class TVPlayerModel: ObservableObject {
   @Published private(set) var paused = false
   /// An ad is in the stream and no ad-free copy was found: covered and muted meanwhile.
   @Published private(set) var coveringAd = false
+  /// While an ad's on: when the stream is back at the latest.
+  @Published private(set) var adsUntil: Date?
   @Published private(set) var info: ChannelPage?
   /// Kestrel's own low-latency player (see KestrelEngine), when it's the one playing; the Apple
   /// player takes over if it can't play the stream.
@@ -52,11 +54,12 @@ final class TVPlayerModel: ObservableObject {
     var config = LowLatencyConfig()
     config.codecs = "h265,h264"
     config.adFreeProxies = adBlocking ? AdFreeProxy.automaticHosts : []
+    config.adFreeServersForAdsOnly = true
     config.checkAccountFirst = TwitchAuth.shared.session != nil
     let session = LowLatencySession(
       login: channel.login, config: config, http: URLSessionHTTPClient(timeout: 8), tokens: TwitchAPI.shared
     ) { [weak self] update in
-      Task { @MainActor in self?.adStateChanged(update.state) }
+      Task { @MainActor in self?.apply(update) }
     }
     let found: [HLSVariant]
     do {
@@ -76,8 +79,11 @@ final class TVPlayerModel: ObservableObject {
       let result = await session.mediaPlaylist(index)
       return result.status == 200 ? result.body : nil
     }
+    engine.news = session.news
+    engine.onAdSeen = { [weak session] in Task { await session?.adSeen() } }
     engine.onState = { [weak self] state in
       guard let model = self else { return }
+      model.showAd()
       switch state {
       case .playing: model.phase = .playing
       case .failed: model.fallBack(channel, adBlocking: adBlocking, reason: "it failed")
@@ -88,9 +94,10 @@ final class TVPlayerModel: ObservableObject {
     self.engine = engine
     engine.start()
     ActivityLog.shared.add("Kestrel player (Apple TV): \(channel.login) at \(found[best].label)")
-    // No picture after a while: the Apple player instead.
+    // No picture after a while: the Apple player instead. (Not for an ad that's being waited out.)
     Task { [weak self] in
       try? await Task.sleep(nanoseconds: 10_000_000_000)
+      while let model = self, model.engine === engine, model.adWaiting { try? await Task.sleep(nanoseconds: 5_000_000_000) }
       guard let model = self, model.engine === engine, model.phase != .playing else { return }
       model.fallBack(channel, adBlocking: adBlocking, reason: "nothing played within 10 s")
     }
@@ -156,6 +163,23 @@ final class TVPlayerModel: ObservableObject {
     player.automaticallyWaitsToMinimizeStalling = true
     player.replaceCurrentItem(with: item)
     player.play()
+  }
+
+  /// Kestrel's player never gets the ad itself: with no copy to play, it waits.
+  private var adWaiting = false
+
+  private func apply(_ update: LowLatencyUpdate) {
+    engine?.ignoresAds = update.accountAdFree
+    engine?.setAds(update.state)
+    adsUntil = update.adsUntil.map { $0.addingTimeInterval(4.5) }
+    adWaiting = update.state == .searching || update.state == .covering
+    showAd()
+  }
+
+  private func showAd() {
+    guard let engine else { return }
+    let covering = adWaiting && engine.state != .playing && !engine.settling
+    if covering != coveringAd { coveringAd = covering }
   }
 
   private func adStateChanged(_ state: AdState) {
@@ -337,10 +361,14 @@ struct TVPlayerView: View {
     case .playing:
       ZStack {
         if model.coveringAd {
-          Color.black
-          VStack(spacing: 16) {
-            ProgressView()
-            Text("Skipping an ad…").font(.headline)
+          Color.black.opacity(model.engine == nil ? 1 : 0.55)
+          TimelineView(.periodic(from: .now, by: 1)) { context in
+            let left = model.adsUntil.map { $0.timeIntervalSince(context.date).rounded(.up) } ?? 0
+            VStack(spacing: 10) {
+              Text("Waiting out Twitch's ad").font(.headline)
+              Text(left >= 1 ? "The stream is back in \(Int(min(left, 600))) s, or sooner" : "The stream is back in a moment")
+                .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            }
           }
         }
         if model.paused {

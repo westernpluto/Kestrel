@@ -253,25 +253,17 @@ func soak(login: String, seconds: Double, seed: UInt64) async {
   if segments == 0 { report.fail("\(login): no segments in \(Int(seconds)) s") }
 }
 
-/// Ad blocking as the app runs it: Kestrel's own low-latency session (Automatic: straight from
-/// Twitch, an ad-free server's copy during a stitched ad), the playlists it serves the player
-/// followed, and every segment it hands over looked at: an ad that the player wouldn't know to
-/// hide (neither the session's ad times nor the segment's own metadata say so) is a leak.
+/// Ad blocking as the app runs it: Kestrel's own session (Automatic: straight from Twitch, copies without
+/// the ad while there's one), the playlists it serves the player followed, and every segment it hands over
+/// looked at: one that says it's an ad's is a leak, and one that's been had already a step back.
 final class StateLog: @unchecked Sendable {
   private let lock = NSLock()
   private(set) var states: [String] = []
-  private(set) var ads = AdTimeline()
   func update(_ u: LowLatencyUpdate) {
     lock.lock()
     let name = "\(u.state)"
     if states.last != name { states.append(name) }
-    ads = u.ads
     lock.unlock()
-  }
-  func covers(_ date: Date) -> Bool {
-    lock.lock()
-    defer { lock.unlock() }
-    return ads.covers(date)
   }
 }
 
@@ -280,50 +272,48 @@ func adSoak(login: String, seconds: Double) async {
   config.codecs = "h264"
   config.adFreeProxies = AdFreeProxy.automaticHosts
   config.adFreeServersForAdsOnly = true
-  config.lowLatencyThroughAds = true
   let states = StateLog()
   let log = ActivityLog()
   let session = LowLatencySession(login: login, config: config, http: http, tokens: TwitchAPI.shared, log: log) { states.update($0) }
   guard let variants = try? await session.start(), !variants.isEmpty else { return report.note("\(login) (ad blocking): didn't start (offline?)") }
-  var seen = Set<String>()
+  var last: Int?
+  var timeline = StreamTimeline()
   var served = 0
-  var adsHidden = 0
-  var leaks = 0
-  var leakExamples: [String] = []
-  var started = false
+  var missing = 0
+  var problems: [String] = []
   let begin = Date()
   while Date().timeIntervalSince(begin) < seconds {
+    let news = session.news.count
     let (status, body) = await session.mediaPlaylist(0)
     guard status == 200 else {
       try? await Task.sleep(nanoseconds: 1_000_000_000)
       continue
     }
-    let playlist = HLSMediaPlaylist.parse(body, base: nil)
-    let regular = playlist.regularSegments
-    for (offset, segment) in regular.enumerated() where !seen.contains(segment.uri) {
-      seen.insert(segment.uri)
-      if !started, offset < regular.count - 1 { continue }
-      started = true
-      guard let url = URL(string: segment.uri), let data = await get(url) else { continue }
+    let regular = HLSMediaPlaylist.parse(body, base: nil).regularSegments
+    for segment in regular where last.map({ segment.sequence > $0 }) ?? (segment.sequence == regular.last?.sequence) {
+      if let last { missing += segment.sequence - last - 1 }
+      last = segment.sequence
+      // (Fragmented MP4 needs its header to be unpacked: only transport streams are looked into.)
+      guard segment.map == nil, let url = URL(string: segment.uri), let data = await get(url) else { continue }
       served += 1
       var demuxer = TSDemuxer()
-      _ = demuxer.feed(data.prefix(16384))
-      let saysAd = demuxer.twitchInfo?.isAd ?? false
-      let markedAd = segment.isAd
-      let timed = segment.pdt.map { states.covers($0) } ?? false
-      if saysAd || markedAd || timed { adsHidden += 1 }
-      // An ad by the playlist's own mark, that neither its metadata nor the session's ad times
-      // would let the player hide.
-      if markedAd, !saysAd, !timed {
-        leaks += 1
-        if leakExamples.count < 3 { leakExamples.append(segment.uri.suffix(40).description) }
+      let frames = demuxer.feed(data) + demuxer.flush()
+      if demuxer.twitchInfo?.isAd ?? false { problems.append("piece \(segment.sequence) is an ad's") }
+      let pictures = frames.compactMap { if case .video(let frame) = $0 { return frame.pts } else { return nil } }
+      guard let first = pictures.first else { continue }
+      switch timeline.beginSegment(firstPTS: first, discontinuity: segment.discontinuity, live: true) {
+      case .follows: break
+      case .again: problems.append("piece \(segment.sequence) goes back over what's been had")
+      case .joined(let off): report.note(String(format: "%@: piece %d doesn't follow on (%+.2f s)", login, segment.sequence, Double(off) / 90_000))
       }
+      for pts in pictures { _ = timeline.map(pts, isVideo: true) }
     }
-    try? await Task.sleep(nanoseconds: 1_000_000_000)
+    let quiet = states.states.last.map { $0 == "none" || $0 == "skipped" } ?? true
+    await session.news.rest(seen: news, upTo: quiet ? 0.8 : 0.3)
   }
-  report.note("\(login) (ad blocking): \(served) segments handed to the player, \(adsHidden) of them ad video hidden; states \(states.states.joined(separator: " → "))")
-  for line in log.messages where line.contains("Ad-free") || line.contains("ad break") || line.contains("Ad break") { report.note("  \(login) log: \(line)") }
-  if leaks > 0 { report.fail("\(login) (ad blocking): \(leaks) ad segments the player wouldn't hide (\(leakExamples.joined(separator: ", ")))") }
+  report.note("\(login) (ad blocking): \(served) pieces handed to the player, \(missing) left out; states \(states.states.joined(separator: " → "))")
+  for line in log.messages where line.contains("d-free") || line.contains(" ad ") || line.contains("Ad ") { report.note("  \(login) log: \(line)") }
+  if !problems.isEmpty { report.fail("\(login) (ad blocking): \(problems.count) problems (\(problems.prefix(3).joined(separator: ", ")))") }
 }
 
 let arguments = CommandLine.arguments

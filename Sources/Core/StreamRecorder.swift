@@ -180,12 +180,24 @@ actor StreamRecorder {
     var date: Date?
   }
 
-  private var variantURL: URL?
+  /// Where the playlists come from: the same as for the player, so an ad is recorded around too, by
+  /// the copies that stand in for it.
+  private var session: LowLatencySession?
+  private var index = 0
+  /// What's being done about an ad (kept up by the session).
+  private let ads = Locked<AdState>(.none)
   /// The recorded rendition's height (lines), to match the player's segments (see SegmentShare).
   private var recordedHeight: Int?
+  /// The height the last piece saved came in, where that was a copy's.
+  private var savedHeight: Int?
+  /// Pieces of a copy in low quality, by number, for where they don't turn up in full, and how many
+  /// pieces that's waited for.
+  private var heldBack: [Int: (segment: HLSSegment, height: Int?)] = [:]
+  private static let waitsForFull = 5
   private var lastSequence: Int?
   private var entries: [Entry] = []
   private var pendingDiscontinuity = false
+  private var renumbered = false
   private var targetDuration = 6.0
   /// Init sections (fMP4 renditions): remote address → saved file.
   private var maps: [String: String] = [:]
@@ -241,7 +253,7 @@ actor StreamRecorder {
     var failures = 0
     while !finished, !Task.isCancelled {
       let started = Date()
-      if variantURL == nil {
+      if session == nil {
         do {
           try await pickRendition()
           failures = 0
@@ -259,29 +271,32 @@ actor StreamRecorder {
           continue
         }
       }
-      guard let url = variantURL else { continue }
-      switch await fetchPlaylist(url) {
-      case .success(let playlist):
+      guard let session else { continue }
+      let news = session.news.count
+      let answer = await session.mediaPlaylist(index)
+      if answer.status == 200 {
         failures = 0
+        let playlist = HLSMediaPlaylist.parse(answer.body, base: nil)
         await save(from: playlist)
         if playlist.isEnded {
           finish("The stream ended")
           return
         }
         publish(.recording)
-      case .failure(let status):
+      } else {
         failures += 1
         // Gone (the token ran out, or the stream restarted): ask for the stream again.
-        if status == 403 || status == 404 || failures % 5 == 0 { variantURL = nil }
+        if answer.status == 403 || answer.status == 404 || failures % 5 == 0 { self.session = nil }
         if failures > 60 {
           finish("Couldn't reach Twitch")
           return
         }
         publish(.reconnecting)
       }
-      // About three times a segment, so none slips out of the playlist's window.
-      let wait = max(0.4, min(2, targetDuration / 3) - Date().timeIntervalSince(started))
-      await pause(seconds: wait)
+      // About three times a segment, so none slips out of the playlist's window; more often around an
+      // ad, where one copy after another has to be had in time.
+      let wait = ads.value == .none || ads.value == .skipped ? max(0.4, min(2, targetDuration / 3) - Date().timeIntervalSince(started)) : 0.3
+      await session.news.rest(seen: news, upTo: wait)
     }
   }
 
@@ -291,28 +306,20 @@ actor StreamRecorder {
 
   /// The rendition to record: the best one up to `maxHeight` (landscape, not audio only).
   private func pickRendition() async throws {
-    let fetched = try await MasterPlaylistFetch.fetch(
-      login: login, codecs: "h264", lowLatency: false, proxies: config.adFreeProxies,
-      checkAccountFirst: config.checkAccountFirst, playerType: config.mainPlayerType, http: http, tokens: tokens, log: log)
-    let renditions = HLSMaster.parse(fetched.text, base: fetched.url).variants
-      .filter { !$0.isAudioOnly && !$0.isPortrait }
-      .sorted { ($0.height, $0.frameRate, $0.bandwidth) > ($1.height, $1.frameRate, $1.bandwidth) }
-    guard !renditions.isEmpty else { throw StreamSession.StartError.noVariants }
-    let pick = maxHeight.flatMap { limit in renditions.first { min($0.width, $0.height) <= limit } } ?? renditions.last!
-    var uri = maxHeight == nil ? renditions[0].uri : pick.uri
-    let label = maxHeight == nil ? renditions[0].label : pick.label
-    // Twitch's server near you instead of the ad-free server's (see NearbyPlaylists): more
-    // bandwidth, so recording keeps up.
-    if case .adFreeServer = fetched.route, config.nearbyServers, let near = fetched.nearbyHost,
-      let host = URL(string: uri)?.host, near != host, NearbyPlaylists.isTwitchPlaylistHost(host),
-      NearbyPlaylists.worthTrying(near), let swapped = URL(string: NearbyPlaylists.replacingHost(uri, with: near))
-    {
-      if case .success(let playlist) = await fetchPlaylist(swapped), playlist.isClean, !playlist.regularSegments.isEmpty {
-        uri = swapped.absoluteString
-      }
-    }
-    variantURL = URL(string: uri)
-    recordedHeight = maxHeight == nil ? renditions[0].height : pick.height
+    var config = config
+    config.codecs = "h264"
+    let ads = self.ads
+    let session = LowLatencySession(login: login, config: config, http: http, mediaHTTP: mediaHTTP, tokens: tokens, log: log) { ads.value = $0.state }
+    let all = try await session.start()
+    let renditions = all.indices.filter { !all[$0].isAudioOnly && !all[$0].isPortrait }
+      .sorted { (all[$0].height, all[$0].frameRate, all[$0].bandwidth) > (all[$1].height, all[$1].frameRate, all[$1].bandwidth) }
+    guard let best = renditions.first, let least = renditions.last else { throw StreamSession.StartError.noVariants }
+    index = maxHeight.map { limit in renditions.first { min(all[$0].width, all[$0].height) <= limit } ?? least } ?? best
+    let label = all[index].label
+    recordedHeight = all[index].height
+    // (Another session counts its pieces anew where Twitch doesn't say which of the broadcast's they are.)
+    if self.lastSequence != nil { renumbered = true }
+    self.session = session
     if info.quality.isEmpty || info.quality != label {
       if !info.quality.isEmpty { pendingDiscontinuity = true }
       info.quality = label
@@ -325,18 +332,37 @@ actor StreamRecorder {
   private func save(from playlist: HLSMediaPlaylist) async {
     targetDuration = playlist.targetDuration
     let regular = playlist.regularSegments
-    var wanted: [(sequence: Int, segment: HLSSegment)] = []
-    for (offset, segment) in regular.enumerated() {
-      let sequence = playlist.mediaSequence + offset
-      if let last = lastSequence, sequence <= last { continue }
-      wanted.append((sequence, segment))
+    // The stream asked for again: on from where it was, by the broadcast's own numbers, unless those
+    // are nowhere near (it started over).
+    if renumbered, let newest = regular.last?.sequence {
+      renumbered = false
+      if let last = lastSequence, newest < last || newest > last + 5000 {
+        lastSequence = nil
+        pendingDiscontinuity = true
+        info.gaps += 1
+      }
     }
-    guard !wanted.isEmpty else { return }
-    if let last = lastSequence, let first = wanted.first?.sequence, first > last + 1 {
-      // Segments went by while the app was paused (or a connection was down).
-      pendingDiscontinuity = true
-      info.gaps += 1
+    // A copy in low quality stands in for an ad now and then, for a moment: its pieces are only kept
+    // when the same ones haven't turned up in full a few pieces later. (There's no hurry here.)
+    let small = playlist.height != nil && playlist.height != recordedHeight
+    guard let newest = regular.last?.sequence, let first = regular.first?.sequence else { return }
+    if small {
+      for segment in regular { heldBack[segment.sequence] = (segment, playlist.height) }
     }
+    let from = lastSequence.map { max($0 + 1, first - 60) } ?? first
+    guard from <= newest else { return }
+    var wanted: [(sequence: Int, segment: HLSSegment, height: Int?)] = []
+    for sequence in from...newest {
+      if !small, sequence >= first, sequence - first < regular.count {
+        wanted.append((sequence, regular[sequence - first], recordedHeight))
+      } else if let held = heldBack[sequence], !small || sequence <= newest - Self.waitsForFull {
+        wanted.append((sequence, held.segment, held.height))
+      } else if small {
+        break
+      }
+    }
+    guard let last = wanted.last?.sequence else { return }
+    heldBack = heldBack.filter { $0.key > last }
     // A few at a time (one connection rarely keeps up with a high bitrate far from the server),
     // saved in order.
     var index = 0
@@ -352,9 +378,9 @@ actor StreamRecorder {
       index += batch.count
       let results = await withTaskGroup(of: (Int, Data?).self) { group -> [Int: Data] in
         for (position, item) in batch.enumerated() where !item.segment.isAd {
-          group.addTask { [mediaHTTP, login, recordedHeight] in
+          group.addTask { [mediaHTTP, login] in
             // The player's copy, if it's playing this channel at this quality (a plain TS segment).
-            if item.segment.map == nil, let date = item.segment.pdt, let height = recordedHeight,
+            if item.segment.map == nil, let date = item.segment.pdt, let height = item.height,
               let shared = await SegmentShare.shared.take(login: login, date: date, height: height), shared.first == 0x47
             {
               return (position, shared)
@@ -367,7 +393,15 @@ actor StreamRecorder {
         return out
       }
       for (position, item) in batch.enumerated() {
+        if let last = lastSequence, item.sequence > last + 1 {
+          // Segments went by while the app was paused (or a connection was down).
+          if !pendingDiscontinuity { info.gaps += 1 }
+          pendingDiscontinuity = true
+        }
         lastSequence = item.sequence
+        // (The picture's another size: the pieces join in time, but a player has to be told.)
+        if savedHeight != nil, savedHeight != item.height { pendingDiscontinuity = true }
+        savedHeight = item.height
         // (An ad the playlist didn't mark, told by the segment's own metadata at its start: kept
         // out as well, as the player covers it.)
         guard !item.segment.isAd, let data = results[position], !Self.saysAd(data) else {
@@ -584,23 +618,5 @@ actor StreamRecorder {
     guard status != lastPublished else { return }
     lastPublished = status
     onStatus(status)
-  }
-
-  // MARK: - Network
-
-  private enum PlaylistResult {
-    case success(HLSMediaPlaylist)
-    case failure(Int)
-  }
-
-  private func fetchPlaylist(_ url: URL) async -> PlaylistResult {
-    do {
-      let (data, response) = try await mediaHTTP.data(for: Usher.playlistRequest(url, timeout: 8))
-      guard response.statusCode == 200 else { return .failure(response.statusCode) }
-      guard HLS.looksLikePlaylist(data), let text = String(data: data, encoding: .utf8) else { return .failure(502) }
-      return .success(HLSMediaPlaylist.parse(text, base: response.url ?? url))
-    } catch {
-      return .failure(504)
-    }
   }
 }

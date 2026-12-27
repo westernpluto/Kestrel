@@ -6,7 +6,7 @@ An ad-free, low-latency Twitch client for **iPhone**, **Apple TV** and **Android
 
 ## Features
 
-- **No ads:** streams come through ad-free servers ([TTV LOL PRO](https://github.com/younesaassila/ttv-lol-pro) v1 list), your own proxy, or straight from Twitch when you're subscribed. Stitched-in ads are swapped for an ad-free copy.
+- **No ads:** when Twitch puts an ad into a stream, the same stream without it takes over, in full quality, and nothing is played twice or skipped. The copies come through volunteers' servers (most are ReYohoho's relays in Russia); your own proxy, or only Twitch itself, are choices in Settings. Subscribed or on Turbo, it's straight from Twitch.
 - **Close to live:** Kestrel's own player plays each segment as it's made, about a second behind live, steering its speed to stay there. It adapts to weak connections.
 - **Chat:** Twitch, 7TV, BTTV and FFZ emotes (animated), badges, recent messages, an emote picker, autocomplete, and Twitch's GIFs for Tier 2/3 subs.
 - **Multi-view:** up to six streams at once, in one Picture in Picture window with play/pause.
@@ -34,5 +34,5 @@ Builds between releases are under **Actions → Build IPA and APK → Artifacts*
 
 ## Notes
 
-- The ad-free servers are run by third parties. They see which channel you open, not your Twitch login.
+- The ad-free servers are run by volunteers. They see which channel you open and your IP address, never your Twitch login, and the video itself always comes from Twitch.
 - Not affiliated with Twitch. Ad handling draws on [TwitchAdSolutions](https://github.com/ryanbr/TwitchAdSolutions) and [streamlink](https://github.com/streamlink/streamlink). GraphQL shapes follow [Xtra](https://github.com/crackededed/Xtra).

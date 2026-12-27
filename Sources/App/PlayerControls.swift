@@ -280,6 +280,8 @@ struct PlayerVideoArea: View {
   @ViewBuilder
   private var statusOverlay: some View {
     switch model.phase {
+    case .loading where model.coveringAd:
+      AdCover(state: model.adState, until: model.adsUntil).allowsHitTesting(false).transition(.opacity)
     case .loading:
       ProgressView().tint(.white).scaleEffect(1.2).allowsHitTesting(false)
     case .offline:
@@ -294,7 +296,7 @@ struct PlayerVideoArea: View {
       .transition(.opacity)
     case .playing:
       if model.coveringAd {
-        AdCover(still: model.adStill)
+        AdCover(state: model.adState, until: model.adsUntil, over: model.kestrelEngine == nil)
           .allowsHitTesting(false)
           .transition(.opacity)
       } else if model.isBuffering && !model.isPaused {
@@ -441,7 +443,7 @@ struct AudioOnlyCard: View {
           if state == .returning { ProgressView().tint(.white).scaleEffect(0.7) }
           Text(
             state == .chosen
-              ? "Pick a video quality in the gear menu to bring the picture back"
+              ? "Pick a video quality to bring the picture back"
               : "Bringing the picture back…"
           )
         }
@@ -483,11 +485,6 @@ struct PlayerControls: View {
   var interacted: (Double) -> Void
   @EnvironmentObject private var settings: AppSettings
   @EnvironmentObject private var app: AppModel
-  /// (Only whether this channel is being recorded: the store itself changes every couple of
-  /// seconds while recording, and these controls were redrawn each time.)
-  @ObservedObject private var recording = RecordingStore.shared.activity
-  private var recordings: RecordingStore { RecordingStore.shared }
-  @ObservedObject private var autoRecorder = AutoRecorder.shared
   /// While dragging the seek bar everything else steps aside for the preview.
   @State private var scrubbing = false
   /// A word on what a button just did (icons alone didn't say).
@@ -602,7 +599,13 @@ struct PlayerControls: View {
           model.togglePictureInPicture()
         }
       }
-      settingsMenu
+      if model.menuQualities.count > 1 {
+        QualityMenu(
+          qualities: model.menuQualities, selected: model.menuSelectedQuality, select: { [model] in model.selectQuality($0) },
+          opened: { [interacted] in interacted(12) }
+        )
+        .equatable()
+      }
     }
   }
 
@@ -611,40 +614,6 @@ struct PlayerControls: View {
     case .live: return model.stream?.title ?? ""
     case .video(let video): return video.title
     }
-  }
-
-  /// The gear menu, built from plain values so it only redraws when those change. (Built from
-  /// the player directly, it was rebuilt with every twice-a-second stats update while open, which
-  /// made its text flicker.)
-  private var settingsMenu: some View {
-    let qualities = model.menuQualities
-    let login = model.channel?.login ?? ""
-    let canRecord = model.isLive && !model.isRewinding && !login.isEmpty
-    return PlayerSettingsMenu(
-      qualities: qualities,
-      selected: model.menuSelectedQuality,
-      showStats: settings.showVideoStats,
-      recordOptions: canRecord ? RecordQuality.options(from: model.qualities.map(\.label)) : [],
-      recording: canRecord ? recording.isRecording(login) : nil,
-      autoRecord: autoRecorder.rule(for: login) != nil,
-      skipMuted: model.currentMutedParts.isEmpty ? nil : settings.skipMutedParts,
-      select: { [model] in model.selectQuality($0) },
-      setStats: { [settings] in settings.showVideoStats = $0 },
-      startRecording: { [model, recordings] (label: String) in
-        guard let channel = model.channel else { return }
-        recordings.start(channel: channel, stream: model.stream, maxHeight: RecordQuality.height(label))
-      },
-      stopRecording: { [recordings] in
-        if let current = recordings.recording(of: login) { recordings.stop(current.id) }
-      },
-      scheduleRecording: { [model, autoRecorder] (height: Int) in
-        if let channel = model.channel { autoRecorder.schedule(channel, maxHeight: height) }
-      },
-      unscheduleRecording: { [autoRecorder] in autoRecorder.unschedule(login) },
-      setSkipMuted: { [settings] in settings.skipMutedParts = $0 },
-      opened: { [interacted] in interacted(12) }
-    )
-    .equatable()
   }
 
   private var bottomBar: some View {
@@ -662,12 +631,19 @@ struct PlayerControls: View {
           stats(4)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        // Layout switches live on the video, where they apply (not in the gear menu).
+        // Layout switches live on the video, where they apply.
         if let layoutToggle {
           button(
             layoutToggle.isOn ? layoutToggle.onImage : layoutToggle.systemImage,
             label: layoutToggle.isOn ? "\(layoutToggle.title) off" : layoutToggle.title, highlighted: layoutToggle.isOn
           ) { setLayoutToggle(!layoutToggle.isOn) }
+        }
+        if model.isLive, !model.isRewinding, let channel = model.channel, !channel.login.isEmpty {
+          RecordButton(
+            channel: channel, stream: { [model] in model.stream }, options: RecordQuality.options(from: model.qualities.map(\.label)),
+            said: { show($0) }, opened: { [interacted] in interacted(12) })
+        } else if case .video(let video) = model.target {
+          SaveVideoButton(video: video, opened: { [interacted] in interacted(12) })
         }
         if model.kestrelEngine != nil {
           // The audio compressor (Kestrel's player): loud moments down, quiet ones up.
@@ -709,11 +685,6 @@ struct PlayerControls: View {
     HStack(spacing: 10) {
       if model.isLive {
         liveButton(latency: level < 4)
-        if let login = model.channel?.login, recording.isRecording(login) {
-          Label("REC", systemImage: "record.circle.fill")
-            .font(.caption2.weight(.heavy)).foregroundColor(.liveRed).labelStyle(.titleAndIcon)
-            .accessibilityLabel("Recording")
-        }
         if !viewersShownElsewhere {
           if level < 3, let viewers = model.stream?.viewers {
             Label(Format.viewers(viewers), systemImage: "person.fill")
@@ -1552,139 +1523,192 @@ enum ChatMode: Hashable {
   }
 }
 
-/// The gear menu: what's changed often at the top level (quality, low latency, recording, muted
-/// parts); the rest one level down under More.
-struct PlayerSettingsMenu: View, Equatable {
+/// The stream's qualities, on the button itself which one plays. (Built from plain values so it only
+/// redraws when those change: rebuilt with every twice-a-second stats update while open, its text
+/// flickered.)
+struct QualityMenu: View, Equatable {
   var qualities: [PlayerModel.Quality]
   var selected: Int?
-  var showStats: Bool
-  /// Qualities a recording can be made at (empty: none offered).
-  var recordOptions: [String]
-  /// Recording this stream (nil: recording isn't offered here).
-  var recording: Bool?
-  /// This channel is recorded whenever it goes live (see AutoRecorder).
-  var autoRecord: Bool
-  /// Skip muted parts by themselves (nil: the video has none).
-  var skipMuted: Bool?
   var select: (PlayerModel.Quality) -> Void
-  var setStats: (Bool) -> Void
-  var startRecording: (String) -> Void
-  var stopRecording: () -> Void
-  var scheduleRecording: (Int) -> Void
-  var unscheduleRecording: () -> Void
-  var setSkipMuted: (Bool) -> Void
   var opened: () -> Void
 
-  static func == (a: Self, b: Self) -> Bool {
-    a.qualities == b.qualities && a.selected == b.selected
-      && a.showStats == b.showStats
-      && a.recordOptions == b.recordOptions && a.recording == b.recording && a.autoRecord == b.autoRecord
-      && a.skipMuted == b.skipMuted
+  static func == (a: Self, b: Self) -> Bool { a.qualities == b.qualities && a.selected == b.selected }
+
+  /// "Auto", "1080p60": as short as it says it all.
+  private var label: String {
+    let name = qualities.first { $0.id == selected }?.label ?? "Auto"
+    if name.hasPrefix("Auto") { return "Auto" }
+    return name == "Audio only" ? "Audio" : String(name.prefix { $0 != " " })
   }
 
   var body: some View {
     Menu {
-      if qualities.count > 1 {
-        Menu {
-          Picker("Quality", selection: Binding(get: { selected }, set: { id in
-            if let quality = qualities.first(where: { $0.id == id }) { select(quality) }
-          })) {
-            ForEach(qualities) { Text($0.label).tag($0.id) }
-          }
-        } label: {
-          Label("Quality · \(qualities.first { $0.id == selected }?.label ?? "Auto")", systemImage: "slider.horizontal.3")
-        }
-      }
-      if let skipMuted {
-        Toggle(isOn: Binding(get: { skipMuted }, set: setSkipMuted)) {
-          Label("Skip muted parts", systemImage: "speaker.slash")
-        }
-      }
-      if let recording {
-        Menu {
-          if recording {
-            Button(role: .destructive, action: stopRecording) {
-              Label("Stop recording", systemImage: "stop.circle")
-            }
-          } else if !recordOptions.isEmpty {
-            Section("Now, saved on this iPhone to watch from the start") {
-              ForEach(recordOptions, id: \.self) { label in
-                Button("\(label) · \(RecordQuality.sizePerHour(label))") { startRecording(label) }
-              }
-            }
-          }
-          if autoRecord {
-            Button(action: unscheduleRecording) {
-              Label("Stop recording when they go live", systemImage: "calendar.badge.minus")
-            }
-          } else {
-            Section("Whenever they go live, even with Kestrel closed") {
-              ForEach(AutoRecordButton.heights, id: \.self) { height in
-                Button("\(height)p · \(RecordQuality.sizePerHour("\(height)p"))") { scheduleRecording(height) }
-              }
-            }
-          }
-        } label: {
-          Label(recording ? "Recording" : "Record", systemImage: recording ? "record.circle.fill" : "record.circle")
-        }
-      }
-      Toggle(isOn: Binding(get: { showStats }, set: setStats)) {
-        Label("Video stats", systemImage: "chart.bar.xaxis")
+      Picker("Quality", selection: Binding(get: { selected }, set: { id in
+        if let quality = qualities.first(where: { $0.id == id }) { select(quality) }
+      })) {
+        ForEach(qualities) { Text($0.label).tag($0.id) }
       }
     } label: {
-      Image(systemName: "gearshape.fill")
-        .font(.system(size: 18, weight: .semibold))
-        .frame(width: 44, height: 44)
+      Text(label)
+        .font(.footnote.weight(.bold))
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, 9).padding(.vertical, 5)
+        .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
     }
-    .accessibilityLabel("Settings")
+    .accessibilityLabel("Quality")
+    .accessibilityValue(label)
     .simultaneousGesture(TapGesture().onEnded { opened() })
   }
 }
 
-/// Over an ad Kestrel couldn't replace (hidden and muted): the stream's last frame, blurred and
-/// dimmed, saying it's an ad break. No countdown: Twitch's planned lengths and the ads it really
-/// sends differ too much for one to be right.
+/// Records the stream being watched: a tap offers the qualities (they differ a lot in what they take
+/// up), and while it records, red, a tap stops it.
+struct RecordButton: View {
+  var channel: Channel
+  var stream: () -> LiveStream?
+  var options: [String]
+  var said: (String) -> Void
+  var opened: () -> Void
+  /// (Only whether this channel is being recorded: the store itself changes every couple of
+  /// seconds while recording, and the controls were redrawn each time.)
+  @ObservedObject private var recording = RecordingStore.shared.activity
+
+  var body: some View {
+    if recording.isRecording(channel.login) {
+      Button {
+        let store = RecordingStore.shared
+        if let current = store.recording(of: channel.login) { store.stop(current.id) }
+        said("Saved in Recordings")
+        opened()
+      } label: {
+        icon("record.circle.fill", .liveRed)
+      }
+      .buttonStyle(PressableStyle(scale: 0.85))
+      .accessibilityLabel("Stop recording")
+    } else if !options.isEmpty {
+      RecordMenu(
+        options: options,
+        start: { label in
+          RecordingStore.shared.start(channel: channel, stream: stream(), maxHeight: RecordQuality.height(label))
+          said("Recording")
+        }, opened: opened
+      )
+      .equatable()
+    }
+  }
+
+  fileprivate static func icon(_ name: String, _ color: Color) -> some View {
+    Image(systemName: name)
+      .font(.system(size: 18, weight: .semibold))
+      .foregroundColor(color)
+      .frame(width: 44, height: 44)
+      .contentShape(Rectangle())
+  }
+  private func icon(_ name: String, _ color: Color) -> some View { Self.icon(name, color) }
+
+  private struct RecordMenu: View, Equatable {
+    var options: [String]
+    var start: (String) -> Void
+    var opened: () -> Void
+    static func == (a: Self, b: Self) -> Bool { a.options == b.options }
+
+    var body: some View {
+      Menu {
+        Section("Record, saved on this iPhone") {
+          ForEach(options, id: \.self) { label in
+            Button("\(label) · \(RecordQuality.sizePerHour(label))") { start(label) }
+          }
+        }
+      } label: {
+        RecordButton.icon("record.circle", .white)
+      }
+      .accessibilityLabel("Record")
+      .simultaneousGesture(TapGesture().onEnded { opened() })
+    }
+  }
+}
+
+/// Saves the video being watched, to watch offline (as holding it in a list does).
+struct SaveVideoButton: View {
+  var video: Video
+  var opened: () -> Void
+  @ObservedObject private var store = RecordingStore.shared
+
+  var body: some View {
+    let active = store.download(of: video.id)
+    if active == nil, store.downloaded(video.id) != nil {
+      RecordButton.icon("checkmark.circle.fill", .accentTeal).accessibilityLabel("Saved in Recordings")
+    } else {
+      Choices(
+        seconds: video.lengthSeconds, active: active?.id,
+        save: { RecordingStore.shared.download(video, quality: $0) }, stop: { RecordingStore.shared.stop($0) }, opened: opened
+      )
+      .equatable()
+    }
+  }
+
+  private struct Choices: View, Equatable {
+    var seconds: Int
+    var active: String?
+    var save: (String) -> Void
+    var stop: (String) -> Void
+    var opened: () -> Void
+    static func == (a: Self, b: Self) -> Bool { a.seconds == b.seconds && a.active == b.active }
+
+    var body: some View {
+      Menu {
+        if let active {
+          Button("Stop saving", role: .destructive) { stop(active) }
+        } else {
+          Section("Save to watch offline") {
+            ForEach(VODDownloadChoice.all, id: \.self) { label in
+              Button([label, VODDownloadChoice.size(label, seconds: seconds)].compactMap { $0 }.joined(separator: " · ")) { save(label) }
+            }
+          }
+        }
+      } label: {
+        RecordButton.icon(active == nil ? "arrow.down.circle" : "arrow.down.circle.fill", active == nil ? .white : .accentTeal)
+      }
+      .accessibilityLabel(active == nil ? "Save" : "Saving")
+      .simultaneousGesture(TapGesture().onEnded { opened() })
+    }
+  }
+}
+
+/// While there's nothing to show because of an ad: said over the stream's last picture (`over` false),
+/// or in place of the ad, which Apple's player plays on under it. How long is only said once no copy
+/// without the ad turned up right away; one can still turn up at any time, so it's the longest it takes.
 struct AdCover: View {
-  var still: UIImage?
-  @State private var pulsing = false
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  var state: AdState
+  var until: Date?
+  var over = false
 
   var body: some View {
     ZStack {
-      Color.black
-      if let still {
-        Image(uiImage: still)
-          .resizable()
-          .scaledToFill()
-          .blur(radius: 18, opaque: true)
-          .overlay(Color.black.opacity(0.5))
-          .clipped()
-      }
-      VStack(spacing: 10) {
-        Label("Ad break", systemImage: "shield.lefthalf.filled")
-          .font(.subheadline.weight(.semibold))
-          .padding(.horizontal, 12)
-          .padding(.vertical, 6)
-          .background(.ultraThinMaterial, in: Capsule())
-        HStack(spacing: 6) {
-          // (A soft pulse, so the cover doesn't look frozen.)
-          Circle()
-            .fill(Color.accentTeal)
-            .frame(width: 6, height: 6)
-            .opacity(pulsing ? 1 : 0.35)
-          Text("Back to the stream shortly")
-            .font(.caption.weight(.medium))
-            .foregroundColor(.white.opacity(0.85))
+      Color.black.opacity(over ? 1 : 0.55)
+      TimelineView(.periodic(from: .now, by: 1)) { context in
+        VStack(spacing: 5) {
+          Text(state == .searching ? "Twitch is showing an ad" : "Waiting out Twitch's ad")
+            .font(.subheadline.weight(.semibold))
+          Text(detail(at: context.date))
+            .font(.footnote.monospacedDigit())
+            .foregroundColor(.white.opacity(0.8))
         }
+        .multilineTextAlignment(.center)
+        .minimumScaleFactor(0.6)
+        .padding(12)
       }
       .foregroundColor(.white)
     }
-    .onAppear {
-      guard !reduceMotion else { return }
-      withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { pulsing = true }
-    }
     .accessibilityElement(children: .combine)
-    .accessibilityLabel("Ad break, the stream will be back shortly")
+  }
+
+  private func detail(at now: Date) -> String {
+    if state == .searching { return "Finding the stream without it…" }
+    let left = until.map { $0.timeIntervalSince(now).rounded(.up) } ?? 0
+    return left >= 1 ? "The stream is back in \(Int(min(left, 600))) s, or sooner" : "The stream is back in a moment"
   }
 }

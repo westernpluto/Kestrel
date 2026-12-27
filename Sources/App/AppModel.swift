@@ -4,22 +4,23 @@ import SwiftUI
 // MARK: - Settings
 
 /// How Kestrel keeps ads out.
-enum AdBlocking: Hashable {
-  /// Ad-free proxy servers, the best available one picked automatically.
+enum AdBlocking: Hashable, CaseIterable {
+  /// Straight from Twitch; when an ad starts, a copy of the stream without it takes over.
   case automatic
-  /// One specific ad-free proxy server.
-  case server(String)
+  /// The whole stream through an ad-free server.
+  case always
+  /// Only Twitch is asked for a copy.
+  case basic
   /// The user's own HTTP proxy (in a country without Twitch ads).
   case customProxy
-  /// No proxy: switch to an ad-free copy of the stream, else hide the ad.
-  case basic
 
   init(stored: String?) {
     switch stored {
-    case nil, "auto": self = .automatic
+    case "always": self = .always
     case "custom": self = .customProxy
     case "off": self = .basic
-    case let value? where value.hasPrefix("server:"): self = .server(String(value.dropFirst(7)))
+    // (A server picked by hand, before: any that works.)
+    case let value? where value.hasPrefix("server:"): self = .always
     default: self = .automatic
     }
   }
@@ -27,27 +28,37 @@ enum AdBlocking: Hashable {
   var stored: String {
     switch self {
     case .automatic: return "auto"
-    case .server(let host): return "server:\(host)"
+    case .always: return "always"
     case .customProxy: return "custom"
     case .basic: return "off"
     }
   }
 
-  var shortTitle: String {
+  var title: String {
     switch self {
     case .automatic: return "Automatic"
-    case .server: return "Ad-free server"
-    case .customProxy: return "Own proxy"
-    case .basic: return "Basic"
+    case .always: return "Always through an ad-free server"
+    case .basic: return "Without other servers"
+    case .customProxy: return "Through my own proxy"
     }
   }
 
-  var title: String {
+  /// Beside "Ads" in Settings.
+  var shortTitle: String {
     switch self {
-    case .automatic: return "Ad-free server (automatic)"
-    case .server(let host): return host
+    case .automatic: return "Automatic"
+    case .always: return "Ad-free server"
+    case .basic: return "Only Twitch"
     case .customProxy: return "My own proxy"
-    case .basic: return "Basic"
+    }
+  }
+
+  var detail: String {
+    switch self {
+    case .automatic: return "Straight from Twitch; when an ad starts, the stream without it takes over"
+    case .always: return "Hardly an ad ever starts, but it's a little further behind live"
+    case .basic: return "Only Twitch is asked. An ad it has no copy without is waited out"
+    case .customProxy: return "An HTTP proxy in a country without Twitch ads"
     }
   }
 }
@@ -111,8 +122,6 @@ final class AppSettings: ObservableObject {
   @Published var chatFontSize: Double { didSet { defaults.set(chatFontSize, forKey: "chatFontSize") } }
   /// Live streams start on Auto quality (once Auto has been picked) instead of the best quality.
   @Published var autoQuality: Bool { didSet { defaults.set(autoQuality, forKey: "autoQuality") } }
-  /// Through an ad-free server: move the stream to Twitch's servers near you when they accept it.
-  @Published var nearbyServers: Bool { didSet { defaults.set(nearbyServers, forKey: "nearbyServers") } }
   /// VODs: jump past the parts Twitch muted for copyright as playback reaches them.
   @Published var skipMutedParts: Bool { didSet { defaults.set(skipMutedParts, forKey: "skipMutedParts") } }
   /// Multi-view's Picture in Picture shows every stream together (experimental) instead of the
@@ -172,7 +181,7 @@ final class AppSettings: ObservableObject {
 
   private init() {
     defaults.register(defaults: [
-      "kestrelPlayer": true, "nearbyServers": true, "adBlocking": "auto", "backgroundAudio": true, "showVideoStats": false, "chatFontSize": 15.0,
+      "kestrelPlayer": true, "adBlocking": "auto", "backgroundAudio": true, "showVideoStats": false, "chatFontSize": 15.0,
       "multiviewPiPAll": true, "enhancePicture": true, "unmuteVODs": true, "raidMode": RaidMode.follow.rawValue, "pipControls": true,
     ])
     adBlocking = AdBlocking(stored: defaults.string(forKey: "adBlocking"))
@@ -180,7 +189,6 @@ final class AppSettings: ObservableObject {
     showVideoStats = defaults.bool(forKey: "showVideoStats")
     chatFontSize = defaults.double(forKey: "chatFontSize")
     autoQuality = defaults.bool(forKey: "autoQuality")
-    nearbyServers = defaults.bool(forKey: "nearbyServers")
     skipMutedParts = defaults.bool(forKey: "skipMutedParts")
     multiviewPiPAll = defaults.bool(forKey: "multiviewPiPAll")
     enhancePicture = defaults.bool(forKey: "enhancePicture")
@@ -206,8 +214,7 @@ final class AppSettings: ObservableObject {
   /// Ad-free proxy servers to try for a stream, in order (none when they're off).
   var adFreeProxyHosts: [String] {
     switch adBlocking {
-    case .automatic: return AdFreeProxy.automaticHosts
-    case .server(let host): return [host] + AdFreeProxy.automaticHosts.filter { $0 != host }
+    case .automatic, .always: return AdFreeProxy.automaticHosts
     case .customProxy, .basic: return []
     }
   }
@@ -271,9 +278,10 @@ final class AppSettings: ObservableObject {
   /// What the stats overlay shows as the ad route.
   var adBlockingSummary: String {
     switch adBlocking {
-    case .automatic, .server: return "ad-free server"
+    case .automatic: return "straight from Twitch, a copy without it during an ad"
+    case .always: return "ad-free server"
     case .customProxy: return playbackProxy.map { "own proxy \($0.description)" } ?? "own proxy (not set up)"
-    case .basic: return "basic"
+    case .basic: return "straight from Twitch"
     }
   }
 

@@ -52,8 +52,8 @@ final class PlayerModel: ObservableObject {
   @Published var selectedQuality: Int?
   @Published var adState: AdState = .none
   @Published var coveringAd = false
-  /// While an ad is covered: the stream's last frame before it (blurred under the cover).
-  @Published var adStill: UIImage?
+  /// While an ad's on: when the stream is back at the latest.
+  @Published var adsUntil: Date?
   /// When the broadcast began, by Twitch's playlist (the uptime's fallback while Twitch's API
   /// doesn't list the stream yet: joined in its first minute or two, no uptime showed at all).
   @Published var broadcastStart: Date?
@@ -895,7 +895,7 @@ final class PlayerModel: ObservableObject {
     adState = .none
     adRanges = []
     coveringAd = false
-    adStill = nil
+    adsUntil = nil
     broadcastStart = nil
     if mutedForAd {
       player.isMuted = userMuted

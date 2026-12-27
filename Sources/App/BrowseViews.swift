@@ -947,17 +947,22 @@ final class StreamFilter: ObservableObject {
   }
 }
 
-/// The filter button for live lists: order, and which languages.
+/// For live lists: their order, and which languages, a button each.
 struct StreamFilterMenu: View {
   @ObservedObject var filter: StreamFilter
   /// A category's list (it can also sort by recently started).
   var inCategory: Bool
 
   var body: some View {
-    Menu {
-      Picker("Sort by", selection: $filter.sort) {
-        ForEach(StreamFilter.Sort.allCases.filter { inCategory || $0 != .recent }, id: \.self) { Text($0.title).tag($0) }
+    HStack(spacing: 14) {
+      Menu {
+        Picker("Sort by", selection: $filter.sort) {
+          ForEach(StreamFilter.Sort.allCases.filter { inCategory || $0 != .recent }, id: \.self) { Text($0.title).tag($0) }
+        }
+      } label: {
+        Image(systemName: filter.sort == .viewers ? "arrow.up.arrow.down.circle" : "arrow.up.arrow.down.circle.fill")
       }
+      .accessibilityLabel("Sort")
       Menu {
         Button {
           filter.languages = []
@@ -981,27 +986,18 @@ struct StreamFilterMenu: View {
           }
         }
       } label: {
-        Label(languageSummary, systemImage: "globe")
+        Image(systemName: "globe").foregroundColor(filter.languages.isEmpty ? .accentTeal : .liveRed)
       }
-      if filter.isFiltered {
-        Button(role: .destructive) {
-          filter.sort = .viewers
-          filter.languages = []
-        } label: {
-          Label("Reset filters", systemImage: "arrow.counterclockwise")
-        }
-      }
-    } label: {
-      Image(systemName: filter.isFiltered ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+      .accessibilityLabel("Languages")
+      .accessibilityValue(languageSummary)
     }
-    .accessibilityLabel("Filter and sort")
   }
 
   private var languageSummary: String {
     switch filter.languages.count {
-    case 0: return "Language: all"
-    case 1: return "Language: \(StreamFilter.name(of: filter.languages.first!))"
-    default: return "Languages: \(filter.languages.count)"
+    case 0: return "All"
+    case 1: return StreamFilter.name(of: filter.languages.first!)
+    default: return "\(filter.languages.count) picked"
     }
   }
 }

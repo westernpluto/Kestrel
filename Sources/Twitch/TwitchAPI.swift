@@ -201,19 +201,22 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
     } else if let stored = UserDefaults.standard.string(forKey: "kestrel.deviceID"), stored.count == 32 {
       self.deviceID = stored
     } else {
-      let generated = (0..<32).map { _ in String("0123456789abcdef".randomElement()!) }.joined()
+      let generated = Self.newDevice()
       UserDefaults.standard.set(generated, forKey: "kestrel.deviceID")
       self.deviceID = generated
     }
   }
 
-  func request(body: [String: Any], anonymous: Bool = false) throws -> URLRequest {
+  private static func newDevice() -> String { String((0..<32).map { _ in "0123456789abcdef".randomElement()! }) }
+
+  /// - Parameter newcomer: as someone who's never been to Twitch (a device it doesn't know).
+  func request(body: [String: Any], anonymous: Bool = false, newcomer: Bool = false) throws -> URLRequest {
     var request = URLRequest(url: URL(string: "https://gql.twitch.tv/gql")!)
     request.httpMethod = "POST"
     request.timeoutInterval = 10
     let auth = anonymous ? nil : TwitchAuth.shared.session
     request.setValue(auth?.clientID ?? Self.webClientID, forHTTPHeaderField: "Client-ID")
-    request.setValue(auth?.deviceID ?? deviceID, forHTTPHeaderField: "X-Device-Id")
+    request.setValue(newcomer ? Self.newDevice() : auth?.deviceID ?? deviceID, forHTTPHeaderField: "X-Device-Id")
     if let auth { request.setValue("OAuth \(auth.token)", forHTTPHeaderField: "Authorization") }
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue(Browser.userAgent, forHTTPHeaderField: "User-Agent")
@@ -233,11 +236,13 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
     try await send(["query": text, "variables": variables], anonymous: !authenticated)
   }
 
-  func send(_ body: [String: Any], anonymous: Bool = false, via client: HTTPClient? = nil) async throws -> JSONValue {
+  func send(_ body: [String: Any], anonymous: Bool = false, newcomer: Bool = false, via client: HTTPClient? = nil, againAfter late: TimeInterval? = nil)
+    async throws -> JSONValue
+  {
     var body = body
     if !Self.tagsSupported, let text = body["query"] as? String { body["query"] = Self.withoutTags(text) }
     do {
-      return try await perform(try request(body: body, anonymous: anonymous), via: client)
+      return try await perform(try request(body: body, anonymous: anonymous, newcomer: newcomer), via: client, againAfter: late)
     } catch TwitchAPIError.gql(let message) where message.contains("freeformTags") {
       // Twitch stopped knowing the tags field: browse without tags rather than not at all.
       Self.tagsSupported = false
@@ -253,8 +258,15 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
   }
   private static let tagFields = "freeformTags { name }"
 
-  func perform(_ request: URLRequest, via client: HTTPClient? = nil) async throws -> JSONValue {
-    let (data, response) = try await (client ?? http).data(for: request)
+  /// - Parameter late: asked again beside it when there's no answer after this long.
+  func perform(_ request: URLRequest, via client: HTTPClient? = nil, againAfter late: TimeInterval? = nil) async throws -> JSONValue {
+    let client = client ?? http
+    let (data, response): (Data, HTTPURLResponse)
+    if let late {
+      (data, response) = try await client.data(for: request, againAfter: late)
+    } else {
+      (data, response) = try await client.data(for: request)
+    }
     guard let object = try? JSONSerialization.jsonObject(with: data) else {
       throw response.statusCode == 200 ? TwitchAPIError.decoding : TwitchAPIError.http(response.statusCode)
     }
@@ -560,12 +572,18 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
     // The same stream opened again within a few minutes (a restart, back from another channel,
     // audio only and back): the token from a moment ago, not another round trip to Twitch before
     // the first picture. (For the same account; well before Twitch's own expiry.)
-    let key = [login.lowercased(), playerType, platform, TwitchAuth.shared.session?.login ?? "", playbackHTTP == nil ? "" : "proxy"]
+    // (Not a guest's: each one is a newcomer's, who often begins without an ad.)
+    guard let account = TwitchAuth.shared.session?.login else { return try await guestToken(login: login, playerType: playerType, platform: platform) }
+    let key = [login.lowercased(), playerType, platform, account, playbackHTTP == nil ? "" : "proxy"]
       .joined(separator: "|")
     if let cached = recentToken(key) { return cached }
     let token = try await playbackToken(login: login, vodID: nil, playerType: playerType, platform: platform)
     keepToken(token, key)
     return token
+  }
+
+  func guestToken(login: String, playerType: String, platform: String) async throws -> PlaybackToken {
+    try await playbackToken(login: login, vodID: nil, playerType: playerType, platform: platform, anonymous: true)
   }
 
   private func recentToken(_ key: String) -> PlaybackToken? {
@@ -638,6 +656,8 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
       guard let value = t["value"].string, let signature = t["signature"].string else { return nil }
       return PlaybackToken(value: value, signature: signature)
     }
+    // (A live stream as a guest: never as someone who's been there before, they begin with an ad.)
+    let newcomer = anonymous && isLive
     var lastError: Error = TwitchAPIError.noToken
     // 1. Persisted query used by the website (and streamlink / Xtra).
     do {
@@ -651,7 +671,7 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
           "operationName": "PlaybackAccessToken",
           "extensions": ["persistedQuery": persisted],
           "variables": variables,
-        ], anonymous: anonymous, via: client)
+        ], anonymous: anonymous, newcomer: newcomer, via: client, againAfter: 0.5)
       if let token = parse(data) { return token }
     } catch {
       lastError = error
@@ -668,7 +688,7 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
             }
             """,
             "variables": ["login": login ?? "", "platform": platform, "playerType": playerType],
-          ], anonymous: anonymous, via: client)
+          ], anonymous: anonymous, newcomer: newcomer, via: client, againAfter: 0.5)
       } else {
         data = try await send(
           [
@@ -678,7 +698,7 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
             }
             """,
             "variables": ["id": vodID ?? "", "platform": platform, "playerType": playerType],
-          ], anonymous: anonymous, via: client)
+          ], anonymous: anonymous, newcomer: newcomer, via: client, againAfter: 0.5)
       }
       if let token = parse(data) { return token }
     } catch {

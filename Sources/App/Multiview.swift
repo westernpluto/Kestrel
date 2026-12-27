@@ -631,12 +631,7 @@ struct MultiviewScreen: View {
               showChrome()
             },
             openInPlayer: { app.playing = .live(tile.channel) },
-            remove: { withAnimation(Self.spring) { model.remove(tile.id) } },
-            others: model.tiles.filter { $0.id != tile.id }.map(\.channel),
-            swap: { other in
-              Haptics.tap()
-              withAnimation(Self.spring) { swapTiles(tile.id, other) }
-            }
+            remove: { withAnimation(Self.spring) { model.remove(tile.id) } }
           )
           // Redrawn only when what it shows changes; the controls fading reach its picture through
           // the environment, past it (each redraw rebuilt its hold menu: the text flashed).
@@ -1217,56 +1212,43 @@ struct MultiviewTileView: View, Equatable {
   var makeMain: () -> Void
   var openInPlayer: () -> Void
   var remove: () -> Void
-  /// The other streams, to change places with.
-  var others: [Channel] = []
-  var swap: (String) -> Void = { _ in }
 
   static func == (a: Self, b: Self) -> Bool {
     a.player === b.player && a.channel.id == b.channel.id && a.heard == b.heard && a.selected == b.selected
-      && a.volume == b.volume && a.several == b.several && a.others.map(\.id) == b.others.map(\.id)
+      && a.volume == b.volume && a.several == b.several
   }
 
   var body: some View {
     MultiviewTileFace(
       player: player, channel: channel, heard: heard, selected: selected, volume: volume, several: several,
       tap: tap, toggleSound: toggleSound, listenOnly: listenOnly, setVolume: setVolume, makeMain: makeMain,
-      openInPlayer: openInPlayer, remove: remove, others: others, swap: swap
+      openInPlayer: openInPlayer, remove: remove
     )
     .contextMenu {
       // Built from plain values and redrawn only when they change: the multi-view screen fading its
       // controls a moment after the menu opened rebuilt it once, and its text flashed.
       TileMenu(
-        heard: heard, several: several, volume: volume, others: others.map { TileMenu.Other(id: $0.id, name: $0.name) },
-        toggleSound: toggleSound, listenOnly: listenOnly, setVolume: setVolume, makeMain: makeMain, swap: swap,
-        openInPlayer: openInPlayer, remove: remove
+        heard: heard, several: several, volume: volume, toggleSound: toggleSound, listenOnly: listenOnly, setVolume: setVolume,
+        makeMain: makeMain, openInPlayer: openInPlayer, remove: remove
       )
       .equatable()
     }
   }
 }
 
-/// A multi-view picture's hold menu.
+/// A multi-view picture's hold menu. (Swapping two is dragging one onto the other.)
 struct TileMenu: View, Equatable {
-  struct Other: Equatable {
-    let id: String
-    let name: String
-  }
-
   var heard: Bool
   var several: Bool
   var volume: Float
-  var others: [Other]
   var toggleSound: () -> Void
   var listenOnly: () -> Void
   var setVolume: (Float) -> Void
   var makeMain: () -> Void
-  var swap: (String) -> Void
   var openInPlayer: () -> Void
   var remove: () -> Void
 
-  static func == (a: Self, b: Self) -> Bool {
-    a.heard == b.heard && a.several == b.several && a.volume == b.volume && a.others == b.others
-  }
+  static func == (a: Self, b: Self) -> Bool { a.heard == b.heard && a.several == b.several && a.volume == b.volume }
 
   var body: some View {
     Button(action: toggleSound) {
@@ -1275,24 +1257,17 @@ struct TileMenu: View, Equatable {
     if several || !heard {
       Button(action: listenOnly) { Label("Hear only this one", systemImage: "speaker.wave.2") }
     }
-    Picker(selection: Binding(get: { volume }, set: setVolume)) {
-      ForEach(MultiviewModel.volumeSteps, id: \.self) { step in
-        Text("\(Int(step * 100))%").tag(step)
-      }
-    } label: {
-      Label("Volume", systemImage: "speaker.wave.1")
-    }
-    .pickerStyle(.menu)
-    Button(action: makeMain) { Label("Make it the big one", systemImage: "rectangle.inset.topleft.filled") }
-    if !others.isEmpty {
-      Menu {
-        ForEach(others, id: \.id) { other in
-          Button(other.name) { swap(other.id) }
+    if heard {
+      Section("Volume") {
+        Picker("Volume", selection: Binding(get: { volume }, set: setVolume)) {
+          ForEach(MultiviewModel.volumeSteps, id: \.self) { step in
+            Text("\(Int(step * 100))%").tag(step)
+          }
         }
-      } label: {
-        Label("Swap places with…", systemImage: "arrow.left.arrow.right")
+        .pickerStyle(.inline)
       }
     }
+    Button(action: makeMain) { Label("Make it the big one", systemImage: "rectangle.inset.topleft.filled") }
     Button(action: openInPlayer) { Label("Watch on its own", systemImage: "play.rectangle") }
     Button(role: .destructive, action: remove) { Label("Remove", systemImage: "xmark") }
   }
@@ -1317,9 +1292,6 @@ struct MultiviewTileFace: View {
   var makeMain: () -> Void
   var openInPlayer: () -> Void
   var remove: () -> Void
-  /// The other streams, to change places with.
-  var others: [Channel] = []
-  var swap: (String) -> Void = { _ in }
 
   var body: some View {
     ZStack {
@@ -1332,9 +1304,9 @@ struct MultiviewTileFace: View {
       surface
         .opacity(player.phase == .playing ? 1 : 0)
         .allowsHitTesting(false)
-      status
+      if !(player.phase == .loading && player.coveringAd) { status }
       if player.coveringAd {
-        AdCover(still: player.adStill)
+        AdCover(state: player.adState, until: player.adsUntil, over: player.kestrelEngine == nil)
           .allowsHitTesting(false)
           .transition(.opacity)
       }

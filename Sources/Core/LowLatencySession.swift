@@ -1,9 +1,18 @@
-// Playlists for the low-latency player (Kestrel's own). Twitch's playlists go through the local
-// server almost untouched, so Twitch's low-latency tags survive, but:
-//  - ad markers are removed, so nothing in the player can act on them;
-//  - while an ad is stitched into the video itself, the playlist of an ad-free copy of the stream
-//    is served instead (the TwitchAdSolutions/vaft technique);
-//  - if no copy is ad-free, the ad is served without low-latency prefetch and the app hides it.
+// Playlists for Kestrel's own player: the stream itself, or a copy of it while Twitch has an ad in it.
+//
+// Twitch stitches ads into live streams themselves. The one a visit begins with isn't in every copy: one
+// of Twitch's own is asked for as a newcomer (someone who's never been to Twitch often isn't shown an ad
+// to begin with), and one from a volunteers' server (unless that's switched off).
+//
+// One in the middle of a broadcast gets into every copy, but into a new one from a volunteers' relay only
+// after some seconds, and Twitch marks it before it starts. So through the ad it's one such copy after
+// another, in full quality, the next asked for when an ad is marked in the one playing. The copy for
+// Twitch's small player in the corner never gets the ad: it stands by, in low quality.
+//
+// Whatever they come from, the pieces are numbered by what they show (see BroadcastLine), so nothing is
+// played twice and nothing is left out where one takes over from another. Until there's a copy, the ad is
+// left out and the player waits. (The Windows app's rules: windows/src/twitch/source.rs, measured there on
+// about sixty real ads in December 2026.)
 
 import Foundation
 
@@ -19,20 +28,22 @@ struct LowLatencyConfig: Sendable {
   var backupStreams = true
   var allowLowQualityBackup = true
   var mainPlayerType = "popout"
-  var backupPlayerTypes = ["site", "popout", "mobile_web", "embed"]
-  /// How long the first playlist of an ad break may wait for an ad-free copy.
-  var firstPollWait: TimeInterval = 1.5
-  var searchDeadline: TimeInterval = 4
+  /// Twitch's players whose copies are tried, each asked for as a newcomer.
+  var backupPlayerTypes = ["site", "popout"]
+  /// How long a break waits for a copy as good as the stream before a lesser one plays, and how
+  /// long for any at all before the first answer goes out without one.
+  var patience: TimeInterval = 1.5
+  var longestWait: TimeInterval = 2.5
   var backupTokenLifetime: TimeInterval = 8 * 60
-  /// Ad-free playlist proxies to try first (see AdFreeProxy).
+  /// Volunteers' servers to ask (see AdFreeProxy); none: only Twitch is asked.
   var adFreeProxies: [String] = []
   /// Signed in: ask Twitch first and play straight from it when it shows this account no ads.
   var checkAccountFirst = false
   /// Through an ad-free server: try the playlists on Twitch's server near the viewer.
   var nearbyServers = true
   /// Play straight from Twitch (its renditions for this viewer, 1440p included, and a quick
-  /// start) and use the ad-free servers only for a copy of the stream during a stitched ad
-  /// (asked first among the copies). Off: the stream comes through an ad-free server throughout.
+  /// start) and use the ad-free servers only for a copy of the stream during a stitched ad.
+  /// Off: the stream comes through an ad-free server throughout.
   var adFreeServersForAdsOnly = false
   /// With the media playlists going straight (`mediaHTTP`, the user's own proxy carrying only the
   /// token and the address): through the proxy (`http`) while an ad break is announced or on, and
@@ -40,20 +51,44 @@ struct LowLatencyConfig: Sendable {
   /// ones during a break come from the proxy's side; the rest of the time (nearly all of it)
   /// nothing goes through it.
   var proxyPlaylistsDuringAds = false
-  /// Keeps Twitch's low latency (the segment it's still making) through ad breaks. Kestrel's own
-  /// player sets it: it mutes and covers any ad video it's handed (by the ad times the playlists
-  /// give, the segment being made included), so holding that segment back (as for the Amazon
-  /// player) only cost latency, and with about a second in hand, every break became a stall.
-  var lowLatencyThroughAds = false
+
+  var relays: [String] { adFreeProxies.filter(AdFreeProxy.isRelay) }
 }
 
-struct LowLatencyUpdate: Sendable {
+struct LowLatencyUpdate: Sendable, Equatable {
   var state: AdState
-  /// Stitched ads the player was given (only when no ad-free copy was found).
-  var ads: AdTimeline
-  /// Signed in and Twitch sends this account no ads on this channel (subscribed, Turbo): a jump
-  /// in the stream can't be an ad starting.
+  /// While an ad's on: when the break is over at the latest, by Twitch's marks.
+  var adsUntil: Date? = nil
+  /// Signed in and Twitch sends this account no ads on this channel (subscribed, Turbo).
   var accountAdFree = false
+}
+
+/// A copy of the stream asked for apart from it.
+struct StreamCopy: Sendable {
+  /// Tells it from the others (the stream itself is 0).
+  let id: Int
+  /// Whose it is: a player of Twitch's, or a server.
+  let name: String
+  /// The one no ad gets into.
+  var small = false
+  let master: HLSMaster
+  let fetchedAt = Date()
+}
+
+/// Whether streams have been beginning with an ad lately (an account's nearly always do, a guest's now
+/// and then): then a copy is asked for along with the stream itself, not once the ad shows.
+enum StreamOpenings {
+  private static let key = "kestrel.openings"
+
+  static var withAds: Bool {
+    let last = UserDefaults.standard.array(forKey: key) as? [Bool] ?? []
+    return last.count >= 2 && last.filter { $0 }.count * 2 >= last.count
+  }
+
+  static func note(ad: Bool) {
+    let last = UserDefaults.standard.array(forKey: key) as? [Bool] ?? []
+    UserDefaults.standard.set(Array((last + [ad]).suffix(6)), forKey: key)
+  }
 }
 
 actor LowLatencySession: PlaylistSource {
@@ -89,34 +124,29 @@ actor LowLatencySession: PlaylistSource {
   /// Whether that's Twitch's server near the viewer, used instead of the ad-free server's.
   var servingNearby: Bool { farVariants != nil }
   private var lastServed: [Int: String] = [:]
-  /// The segment addresses in the last playlist served for each rendition.
-  private var servedURIs: [Int: Set<String>] = [:]
 
-  private var inBreak = false
   /// The media playlists go through the proxy until then (see `proxyPlaylistsDuringAds`).
   private var proxiedUntil = Date.distantPast
   private var proxying = false
   /// How long after the last sign of an ad break they keep going through it.
   static let proxiedAfterBreak: TimeInterval = 20
-  /// This break's ad-free copy is already being served.
-  private var replacedInBreak = false
-  private var breakStart = Date.distantPast
-  private var breakID = 0
-  private var markerBreak = false
-  private var markerStart = Date.distantPast
-  private var active: StreamSession.BackupMaster?
-  private var backupMasters: [String: StreamSession.BackupMaster] = [:]
-  private var contaminated: Set<String> = []
-  /// Other copies the last search found clean in this break, best first: switched to at once if
-  /// the one in use starts showing ads or stops answering (a new search waited out a pause of six
-  /// seconds after the last one, and took a few more: the video ran out meanwhile).
-  private var standby: [String] = []
-  private var pinnedType: String?
-  private var searchTask: Task<Void, Never>?
-  private var searchSignal = OneShotSignal()
-  private var lastSearchEnd = Date.distantPast
-  private var state: AdState = .none
-  private var ads = AdTimeline()
+
+  /// Something to look at the playlist for at once (the player's loop rests on it).
+  nonisolated let news = StreamNews()
+  /// What's handed out, as one stream.
+  private var line = BroadcastLine()
+  private var ads = Ads()
+  /// Copies there's been an ad in: their times run late since.
+  private var spoilt: Set<Int> = []
+  private var copies = 0
+  /// When the player came upon an ad in what it downloaded.
+  private var toldAt = Date.distantPast
+  private var openedAt = Date.distantPast
+  /// It's been looked at whether it began with an ad.
+  private var looked = false
+  /// Guests' tokens to ask relays with: for a full copy, and for the small one.
+  private var guests: [Bool: (token: PlaybackToken, at: Date)] = [:]
+  private var published: LowLatencyUpdate?
 
   init(
     id: String = UUID().uuidString, login: String, config: LowLatencyConfig, http: HTTPClient, mediaHTTP: HTTPClient? = nil,
@@ -137,13 +167,15 @@ actor LowLatencySession: PlaylistSource {
 
   /// Fetches the master playlist. Returns Twitch's renditions (landscape and audio only).
   func start() async throws -> [HLSVariant] {
+    if config.adFreeServersForAdsOnly, !config.relays.isEmpty, StreamOpenings.withAds { Task { [weak self] in await self?.askEarly() } }
     let fetched = try await MasterPlaylistFetch.fetch(
       login: login, codecs: config.codecs, lowLatency: true, proxies: config.adFreeServersForAdsOnly ? [] : config.adFreeProxies,
       checkAccountFirst: config.checkAccountFirst, playerType: config.mainPlayerType, http: http, tokens: tokens, log: log)
     masterFetchedAt = Date()
+    openedAt = Date()
     route = fetched.route
     // (Said straight away: the player needs to know whether ads can come at all.)
-    if case .twitchAdFree = route { publish(state) }
+    if case .twitchAdFree = route { publish(.none) }
     let text = fetched.text
     let base = fetched.url
     broadcastStarted = LowLatencyPlaylist.broadcastStart(text)
@@ -254,10 +286,129 @@ actor LowLatencySession: PlaylistSource {
 
   // MARK: - Media playlists
 
+  /// Rendition `index`'s playlist now. Whatever it comes from, the pieces are numbered as one stream,
+  /// without the ads.
   func mediaPlaylist(_ index: Int) async -> (status: Int, body: String) {
     guard index >= 0, index < variants.count else { return (404, "") }
     arrival.asked()
-    var target = variants[index]
+    let target = variants[index]
+    // (The copy that's playing, and whether the stream itself is back, at the same time.)
+    let playing = ads.active
+    async let copied = playlist(of: playing, for: target)
+    let fetched = await mainPlaylist(index)
+    let copyAnswer = await copied
+    if let playing, case .success(let list)? = copyAnswer { note(list.playlist, of: playing) }
+
+    let answer: (text: String, url: URL, playlist: HLSMediaPlaylist)
+    switch fetched {
+    case .success(let result):
+      answer = result
+      arrival.saw(index: index, end: result.playlist.mediaSequence + result.playlist.regularSegments.count)
+    case .failure(let status):
+      // Its server is having a moment: the copy plays on.
+      if status >= 500, let playing, case .success(let list)? = copyAnswer, Self.playable(list.playlist) {
+        return handOut(list.playlist, index, from: playing)
+      }
+      // A hiccup upstream: repeat the last playlist. 404/403 mean the stream or token is gone.
+      if status != 404, status != 403, let last = lastServed[index] { return (200, last) }
+      return (status, "")
+    }
+
+    // Ad-free for this account (Twitch says so, or subscribed): Twitch's stream as it comes,
+    // nothing of the ad handling.
+    if case .twitchAdFree = route {
+      let body = LowLatencyPlaylist.filter(answer.text, base: answer.url)
+      lastServed[index] = body
+      return (200, body)
+    }
+
+    let main = answer.playlist
+    let told = Date().timeIntervalSince(toldAt) < 4
+    if !looked {
+      looked = true
+      if route == .twitch { StreamOpenings.note(ad: !main.isClean) }
+    }
+    // (An ad stays listed for a while after it's over: what counts is what's new.)
+    if !told, main.isClean || main.adIsOver {
+      endBreak()
+      noteElsewhere(main)
+      let marked = main.isClean && main.adMarkerActive
+      // An ad may be about to be stitched in: the copies' addresses ahead of time.
+      if marked, !ads.marked { search(index, warm: true) }
+      ads.marked = marked
+      // Only low-latency streams have an ad announced: the others have the small copy ready.
+      if !(main.segments.last?.isPrefetch ?? false), Date().timeIntervalSince(openedAt) > 15 { askRelay(index, small: true) }
+      return handOut(main, index)
+    }
+
+    let first = beginBreak(midway: told || main.midrollMarked)
+    var current: (copy: StreamCopy, list: HLSMediaPlaylist)?
+    var lost = false
+    if let playing, ads.active?.id == playing.id {
+      switch copyAnswer {
+      case .success(let list)?:
+        ads.unreachable = 0
+        if list.playlist.midrollMarked { ads.midway = true }
+        lost = !ads.midway && !Self.playable(list.playlist)
+        current = (playing, list.playlist)
+      case .failure(let status)?:
+        // Couldn't be reached just now (the connection dropped, or its server a moment): asked for again
+        // a few times before it's given up on.
+        ads.unreachable += 1
+        if status >= 500, ads.unreachable < (ads.midway ? 2 : 5), let last = lastServed[index] { return (200, last) }
+        lost = true
+        ads.unreachable = 0
+        ads.known.removeAll { $0.id == playing.id }
+      case nil: break
+      }
+    }
+    if lost {
+      log.add("The ad-free copy (\(ads.active?.name ?? "?")) stopped being one; looking for another")
+      ads.active = nil
+      ads.low = false
+      ads.searched = nil
+      ads.lost = Date()
+      current = nil
+    }
+    if ads.midway, !config.relays.isEmpty { return await pastTheAd(index, main: main, playing: current, told: told) }
+
+    search(index, warm: false)
+    if let current {
+      publish(state(of: current.copy, for: target), until: main.adsUntil)
+      return handOut(current.list, index, from: current.copy)
+    }
+    // The first playlist of a break can wait a moment for a clean copy.
+    while first, ads.active == nil {
+      let seen = news.count
+      let left = ads.since.addingTimeInterval(ads.fallback != nil ? config.patience : config.longestWait).timeIntervalSinceNow
+      if left <= 0 { break }
+      if ads.searching == 0 {
+        // (Only their addresses had been asked for: now whether they're clean.)
+        if ads.searched != nil { break }
+        search(index, warm: false)
+        if ads.searching == 0 { break }
+        continue
+      }
+      publish(.searching, until: main.adsUntil)
+      // (Woken by each copy looked at.)
+      await news.rest(seen: seen, upTo: left)
+    }
+    if ads.active == nil, ads.searching == 0 || Date().timeIntervalSince(ads.since) >= config.patience - 0.1, let copy = ads.fallback {
+      log.add("Only a low-quality copy (\(copy.name)) is ad-free so far: playing that while looking for a better one")
+      play(copy, low: true)
+    }
+    if let copy = ads.active, case .success(let list)? = await playlist(of: copy, for: target) {
+      note(list.playlist, of: copy)
+      publish(state(of: copy, for: target), until: main.adsUntil)
+      return handOut(list.playlist, index, from: copy)
+    }
+    publishWaiting(until: main.adsUntil)
+    return handOut(main, index)
+  }
+
+  /// The stream's own playlist for rendition `index`, wherever it has to come from.
+  private func mainPlaylist(_ index: Int) async -> FetchResult {
+    let target = variants[index]
     var fetched: FetchResult
     if let warm = warmed, warm.index == index, Date().timeIntervalSince(warm.startedAt) < 1 {
       // The player's first request, while the early one is in flight or only just back.
@@ -274,19 +425,15 @@ actor LowLatencySession: PlaylistSource {
     }
     // An ad break showing up in a playlist that came straight: through the proxy from now on (a
     // while), and this one asked for again through it at once.
-    if config.proxyPlaylistsDuringAds, Date() >= proxiedUntil, case .success(let direct) = fetched,
-      direct.playlist.adMarkerActive || !direct.playlist.isClean
-    {
+    if config.proxyPlaylistsDuringAds, case .success(let seen) = fetched, seen.playlist.adMarkerActive || !seen.playlist.isClean {
+      let straight = Date() >= proxiedUntil
       proxiedUntil = Date().addingTimeInterval(Self.proxiedAfterBreak)
-      proxying = true
-      log.add("Ad break on \(login): its playlists through your proxy for now")
-      let again = await fetch(URL(string: target.uri), throughProxy: true)
-      if case .success = again { fetched = again }
-    } else if config.proxyPlaylistsDuringAds, Date() < proxiedUntil, case .success(let proxied) = fetched,
-      proxied.playlist.adMarkerActive || !proxied.playlist.isClean
-    {
-      // Still on: a while longer.
-      proxiedUntil = Date().addingTimeInterval(Self.proxiedAfterBreak)
+      if straight {
+        proxying = true
+        log.add("Ad break on \(login): its playlists through your proxy for now")
+        let again = await fetch(URL(string: target.uri), throughProxy: true)
+        if case .success = again { fetched = again }
+      }
     }
     // On Twitch's server near the viewer: if it turns the stream away or shows an ad, go back to
     // the ad-free server's for good.
@@ -300,406 +447,405 @@ actor LowLatencySession: PlaylistSource {
       if let problem, servingNearby, index < variants.count {
         if problem.hasPrefix("HTTP"), let host = servingHost { NearbyPlaylists.refused(host) }
         leaveNearby("the one near you: \(problem)")
-        target = variants[index]
-        fetched = await fetch(URL(string: target.uri))
+        fetched = await fetch(URL(string: variants[index].uri))
       }
     }
-    let main: (text: String, url: URL, playlist: HLSMediaPlaylist)
-    switch fetched {
-    case .success(let result):
-      main = result
-      arrival.saw(index: index, end: result.playlist.mediaSequence + result.playlist.regularSegments.count)
-    case .failure(let status):
-      // A hiccup upstream: repeat the last playlist. 404/403 mean the stream or token is gone.
-      if status != 404, status != 403, let last = lastServed[index] { return (200, last) }
-      return (status, "")
-    }
-
-    // Ad-free for this account (Twitch says so, or subscribed): Twitch's stream as it comes,
-    // nothing of the ad handling.
-    if case .twitchAdFree = route {
-      return serve(index, LowLatencyPlaylist.filter(main.text, base: main.url, dropPrefetch: false))
-    }
-
-    if main.playlist.isClean {
-      if inBreak { endBreak() }
-      let marker = main.playlist.adMarkerActive
-      noteMarkers(marker)
-      if marker, config.backupStreams { prewarm(target: target) }
-      // While Twitch announces an ad break, hold back the segment it's still producing: if the ad
-      // gets stitched in, that segment would be ad video the player shows before Kestrel can
-      // tell (costs ~2 s of latency during the break, saves the ad flash). Only where ads can be
-      // stitched in at all: through an ad-free server (or an ad-free account) it would only cost
-      // latency, and a stream that started during the announcement stayed behind afterwards.
-      let body = LowLatencyPlaylist.filter(
-        main.text, base: main.url, dropPrefetch: marker && route.adsPossible && !config.lowLatencyThroughAds)
-      return serve(index, body)
-    }
-
-    // Ad video stitched into the stream. Where it sits in time is noted straight away: the
-    // player may already have some of it (the segment being made when the ad began), and that
-    // part needs hiding even when an ad-free copy takes over at once.
-    // Only until the player is on the ad-free copy: after that it gets no more of the ad, and
-    // noting the rest of the break covered clean video ("Skipping an ad…" over the stream).
-    let firstPoll = !inBreak
-    if firstPoll { beginBreak() }
-    if !replacedInBreak {
-      // Only ad segments the player was already handed (in the last playlist it got, a prefetch
-      // most likely) need hiding. At the start of a stream the player had none of the ad, and
-      // covering the whole break's times put "Skipping an ad" over the clean copy for seconds.
-      let handed = servedURIs[index] ?? []
-      ads.cover(main.playlist.segments.filter { $0.isAd && handed.contains($0.uri) })
-    }
-    if config.backupStreams {
-      if active == nil {
-        startSearchIfNeeded(target: target)
-        if firstPoll { await searchSignal.wait(timeout: config.firstPollWait) }
-      }
-      if let backup = active, let match = backup.master.bestMatch(for: target) {
-        switch await fetch(URL(string: match.uri)) {
-        case .success(let copy) where copy.playlist.isClean && !copy.playlist.regularSegments.isEmpty:
-          ads.closeOpenBreak()
-          replacedInBreak = true
-          publish(.replaced("\(backup.type) · \(match.label)"))
-          let lined = lineUp(copy, with: main.playlist, copyType: backup.type)
-          return serve(index, LowLatencyPlaylist.filter(lined, base: copy.url, dropPrefetch: false))
-        case .success(let copy):
-          log.add("Ad-free copy (\(backup.type)) started showing ads, looking for another")
-          // Its ads are covered too: the player may already have the first of them (the segment
-          // being made, listed in the copy's last clean playlist, turned into an ad), and nothing
-          // marked those times, so they showed. (On the times the player has them at: lined up.)
-          let lined = lineUp(copy, with: main.playlist, copyType: backup.type)
-          ads.cover(HLSMediaPlaylist.parse(lined, base: copy.url).segments.filter(\.isAd))
-          contaminated.insert(backup.type)
-          // One of Twitch's own players with the ad: the others (site, popout, embed, mobile web)
-          // get the same break at the same moment; trying each in turn only showed it again and
-          // again. Straight on to an ad-free server's copy or autoplay (served differently).
-          if !backup.type.hasPrefix(Self.proxyPrefix) {
-            standby.removeAll { !$0.hasPrefix(Self.proxyPrefix) && $0 != "autoplay" }
-          }
-          // Tried last for a while, by every stream (pinned, it was tried first in every break:
-          // ads within seconds, another switch, a stall each time).
-          AdsSeenInCopies.note(backup.type)
-          if pinnedType == backup.type { pinnedType = nil }
-          active = nil
-          if !takeStandby() { startSearchIfNeeded(target: target) }
-        case .failure:
-          log.add("Ad-free copy (\(backup.type)) stopped responding, looking for another")
-          active = nil
-          if !takeStandby() { startSearchIfNeeded(target: target) }
-        }
-      }
-    }
-    // No ad-free copy (yet): give the player the ad, without prefetch so it can't run ahead into
-    // it, and let the app hide it. (Kestrel's player keeps it: the app hides the segment being made
-    // too, and dropping it stalled the player.)
-    ads.update(with: main.playlist)
-    publish(.covering)
-    return serve(index, LowLatencyPlaylist.filter(main.text, base: main.url, dropPrefetch: !config.lowLatencyThroughAds))
+    return fetched
   }
 
-  /// How far the ad-free copy's segment numbers are from Twitch's own stream's, by copy.
-  private var copyOffsets: [String: Int] = [:]
-
-  /// The ad-free copy's playlist with its segments numbered as Twitch's own stream numbers the
-  /// same moments (matched by their program date-time). The player picks the segments to fetch by
-  /// their numbers: a copy from another server numbered differently looked like a jump, and the
-  /// player fetched the copy's whole window at once, fell over 15 s behind and started over, at
-  /// every ad. Worked out once per copy, when it first takes over.
-  private func lineUp(_ copy: (text: String, url: URL, playlist: HLSMediaPlaylist), with main: HLSMediaPlaylist, copyType: String) -> String {
-    let offset: Int
-    if let known = copyOffsets[copyType] {
-      offset = known
-    } else if let found = Self.sequenceOffset(copy: copy.playlist, main: main) {
-      offset = found
-      copyOffsets[copyType] = found
-      if found != 0 { log.add("Ad-free copy's segments numbered \(found) apart from Twitch's; lined up") }
-    } else {
-      return copy.text
-    }
-    guard offset != 0 else { return copy.text }
-    return Self.renumber(copy.text, from: copy.playlist.mediaSequence, to: copy.playlist.mediaSequence + offset)
-  }
-
-  /// Twitch's number minus the copy's for the same moment: a segment in both, matched by its
-  /// program date-time (within half a segment); failing that, the newest of each, the time between
-  /// them counted in segments.
-  static func sequenceOffset(copy: HLSMediaPlaylist, main: HLSMediaPlaylist) -> Int? {
-    let copySegments = copy.regularSegments
-    let mainSegments = main.regularSegments
-    for (ci, segment) in copySegments.enumerated().reversed() {
-      guard let at = segment.pdt else { continue }
-      let tolerance = max(0.4, segment.duration / 2)
-      if let mi = mainSegments.firstIndex(where: { $0.pdt.map { abs($0.timeIntervalSince(at)) < tolerance } ?? false }) {
-        return (main.mediaSequence + mi) - (copy.mediaSequence + ci)
-      }
-    }
-    guard let copyLast = copySegments.last, let copyAt = copyLast.pdt, let mainLast = mainSegments.last, let mainAt = mainLast.pdt
-    else { return nil }
-    let length = max(0.5, mainLast.duration)
-    let apart = Int((copyAt.timeIntervalSince(mainAt) / length).rounded())
-    return (main.mediaSequence + mainSegments.count - 1) - (copy.mediaSequence + copySegments.count - 1) + apart
-  }
-
-  /// The playlist with its first segment numbered `to` instead of `from`.
-  static func renumber(_ text: String, from: Int, to: Int) -> String {
-    text.replacingOccurrences(of: "#EXT-X-MEDIA-SEQUENCE:\(from)", with: "#EXT-X-MEDIA-SEQUENCE:\(to)")
-  }
-
-  private func serve(_ index: Int, _ body: String) -> (status: Int, body: String) {
+  /// A playlist as it's handed out: the broadcast only, going on where the last one was.
+  private func handOut(_ list: HLSMediaPlaylist, _ index: Int, from copy: StreamCopy? = nil) -> (status: Int, body: String) {
+    var list = list
+    line.number(&list, from: copy?.id ?? 0, fresh: copy.map { !spoilt.contains($0.id) } ?? true)
+    if let copy, let match = copy.master.bestMatch(for: variants[index]), match.height != variants[index].height { list.height = match.height }
+    let body = LowLatencyPlaylist.text(list)
     lastServed[index] = body
-    servedURIs[index] = Set(HLSMediaPlaylist.parse(body, base: nil).segments.map(\.uri))
     return (200, body)
   }
 
+  private static func playable(_ list: HLSMediaPlaylist) -> Bool { list.isClean && !list.segments.isEmpty }
+
   // MARK: - Ad breaks
 
-  private func beginBreak() {
-    inBreak = true
-    replacedInBreak = false
-    copyOffsets = [:]
-    breakID += 1
-    breakStart = Date()
-    contaminated = []
-    standby = []
-    active = nil
-    lastSearchEnd = .distantPast
-    log.add("Ad stitched into \(login)'s stream, looking for an ad-free copy")
-    publish(config.backupStreams ? .searching : .covering)
+  /// The relays being asked for a copy.
+  private struct Asking {
+    var going = 0
+    var at: Date?
+    /// How many in a row came to nothing.
+    var failed = 0
+  }
+
+  private struct Ads {
+    /// Tells one break from another.
+    var id = 0
+    var inBreak = false
+    var since = Date.distantPast
+    /// In the middle of the broadcast: past it with one fresh copy after another.
+    var midway = false
+    /// When the copy that was playing turned out to have an ad too: the search began anew.
+    var lost = Date.distantPast
+    var active: StreamCopy?
+    /// The copy playing is in lower quality than the stream: a better one is still looked for.
+    var low = false
+    /// Copies asked for lately, clean or not (their tokens last a while).
+    var known: [StreamCopy] = []
+    /// A clean copy in low quality, for when nothing better turns up right away.
+    var fallback: StreamCopy?
+    /// Whose copies were asked for in this break: after that, whether one has become clean is all
+    /// that's looked at. (Twitch's own are asked for again after a while, as another newcomer.)
+    var asked: Set<String> = []
+    var renewed: Date?
+    var searching = 0
+    var searched: Date?
+    var marked = false
+    /// Times in a row the clean copy in use couldn't be reached.
+    var unreachable = 0
+    /// Relays being asked: for a full copy (false), and for the small one.
+    var asking: [Bool: Asking] = [:]
+    /// The copy to go on with, its playlist and when that came.
+    var next: (copy: StreamCopy, list: HLSMediaPlaylist, at: Date)?
+    /// How many have played in this break, and since when the small one has, or had for how long.
+    var played = 0
+    var smallSince: Date?
+    var smallFor: TimeInterval = 0
+  }
+
+  /// A copy found clean is looked for this often while there's none (or only a lesser one).
+  private static let lookAgain: TimeInterval = 2
+  /// Copies from Twitch that had an ad after all are given up for new ones this often.
+  private static let renew: TimeInterval = 8
+  /// Looking for longer than this: how long the ad has to go is worth saying.
+  private static let lookedFor: TimeInterval = 3
+  /// A relay that hasn't answered by then: another is asked beside it. (They take about a second.)
+  private static let relayLate: TimeInterval = 1.3
+  /// How long a fresh copy is trusted where an ad comes without being marked first.
+  private static let unmarked: TimeInterval = 2.5
+  /// After this many copies in a row that came to nothing, the relays are only asked now and then.
+  private static let relaysFailing = 6
+  /// How many of the servers are asked at a time.
+  private static let atOnce = 3
+
+  /// The player came upon an ad in what it downloaded, before the playlist said so.
+  func adSeen() {
+    toldAt = Date()
+    news.tell()
+  }
+
+  /// Returns whether it just began.
+  private func beginBreak(midway: Bool) -> Bool {
+    if midway { ads.midway = true }
+    guard !ads.inBreak else { return false }
+    ads = Ads(id: ads.id + 1, inBreak: true, since: Date(), midway: midway, known: ads.known)
+    log.add(
+      midway ? "An ad in the middle of \(login)'s broadcast is coming up"
+        : "Ad stitched into \(login)'s stream, looking for an ad-free copy")
+    return true
   }
 
   private func endBreak() {
-    inBreak = false
-    breakID += 1
-    active = nil
-    standby = []
-    searchTask?.cancel()
-    searchTask = nil
-    log.add("Stitched ad over after \(Int(Date().timeIntervalSince(breakStart).rounded()))s")
-    ads.closeOpenBreak()
+    guard ads.inBreak else { return }
+    let small = ads.smallFor + (ads.smallSince.map { Date().timeIntervalSince($0) } ?? 0)
+    let how = ads.midway && ads.played > 0 ? String(format: " (past it with %d copies, %.0f s of it in low quality)", ads.played, small) : ""
+    log.add("Stitched ad over after \(Int(Date().timeIntervalSince(ads.since).rounded()))s\(how)")
+    ads = Ads(id: ads.id + 1, known: ads.known)
     publish(.none)
   }
 
-  private func noteMarkers(_ markerActive: Bool) {
-    if markerActive, !markerBreak {
-      markerBreak = true
-      markerStart = Date()
+  /// An ad Twitch gives its own player separately: the stream itself goes on under its mark.
+  private var elsewhereSince: Date?
+
+  private func noteElsewhere(_ main: HLSMediaPlaylist) {
+    let on = main.adMarkerActive && main.adIsElsewhere
+    if on, elsewhereSince == nil {
+      elsewhereSince = Date()
       log.add("Ad break on \(login): Twitch sends this ad to its own player, so it's skipped")
-      publish(.skipped)
-    } else if !markerActive, markerBreak {
-      markerBreak = false
-      log.add("Ad break over after \(Int(Date().timeIntervalSince(markerStart).rounded()))s (skipped)")
-      publish(.none)
-    } else if !markerActive, state != .none {
-      publish(.none)
+    } else if !on, let since = elsewhereSince {
+      elsewhereSince = nil
+      log.add("Ad break over after \(Int(Date().timeIntervalSince(since).rounded()))s (skipped)")
     }
+    publish(on ? .skipped : .none)
   }
 
-  private func publish(_ newState: AdState) {
-    state = newState
-    var accountAdFree = false
-    if case .twitchAdFree = route { accountAdFree = true }
-    onUpdate(LowLatencyUpdate(state: newState, ads: ads, accountAdFree: accountAdFree))
+  private func publish(_ state: AdState, until: Date? = nil) {
+    var update = LowLatencyUpdate(state: state, adsUntil: until)
+    if case .twitchAdFree = route { update.accountAdFree = true }
+    guard update != published else { return }
+    published = update
+    onUpdate(update)
   }
 
-  private func playerTypes() -> [String] {
-    var types = config.backupPlayerTypes
-    if config.adFreeServersForAdsOnly {
-      // The ad-free servers' copies first (in a country without these ads), then Twitch's other
-      // player types.
-      types = config.adFreeProxies.prefix(2).map { Self.proxyPrefix + $0 } + types
+  /// What's being done while there's no copy to play. (One that was lost just now is usually made up
+  /// for in a second.)
+  private func publishWaiting(until: Date?) {
+    let long = Date().timeIntervalSince(max(ads.since, ads.lost)) > Self.lookedFor
+    publish(long ? .covering : .searching, until: until)
+  }
+
+  /// Played instead of `target`: whose it is and how sharp.
+  private func state(of copy: StreamCopy, for target: HLSVariant) -> AdState {
+    let label = copy.master.bestMatch(for: target)?.label ?? "?"
+    return .replaced("\(AdFreeProxy.isRelay(copy.name) ? "through a relay" : copy.name) · \(label)")
+  }
+
+  /// Whether a copy's picture is clearly smaller than the stream's.
+  private static func lesser(_ copy: StreamCopy, than target: HLSVariant) -> Bool {
+    guard !target.isAudioOnly, let match = copy.master.bestMatch(for: target) else { return false }
+    return Double(min(match.width, match.height)) < Double(min(target.width, target.height)) * 0.7
+  }
+
+  private func play(_ copy: StreamCopy, low: Bool) {
+    let now = Date()
+    if let since = ads.smallSince { ads.smallFor += now.timeIntervalSince(since) }
+    ads.smallSince = copy.small ? now : nil
+    ads.active = copy
+    ads.low = low
+    ads.unreachable = 0
+    ads.fallback = nil
+    ads.played += 1
+  }
+
+  private func note(_ list: HLSMediaPlaylist, of copy: StreamCopy) {
+    if list.segments.contains(where: { $0.isAd && !$0.isPrefetch }) { spoilt.insert(copy.id) }
+  }
+
+  private func newCopy(_ name: String, small: Bool = false, master: HLSMaster) -> StreamCopy {
+    copies += 1
+    return StreamCopy(id: copies, name: name, small: small, master: master)
+  }
+
+  private func fresh(_ copy: StreamCopy) -> Bool { Date().timeIntervalSince(copy.fetchedAt) < config.backupTokenLifetime }
+
+  private var smallCopy: StreamCopy? { ads.known.first { $0.small && fresh($0) } }
+
+  /// Past an ad in the middle of the broadcast. What's playing (the stream itself, then a copy) goes on
+  /// up to its ad, which is marked some seconds before; meanwhile the next copy is asked for. The small
+  /// one takes over where that isn't there in time.
+  private func pastTheAd(
+    _ index: Int, main: HLSMediaPlaylist, playing: (copy: StreamCopy, list: HLSMediaPlaylist)?, told: Bool
+  ) async -> (status: Int, body: String) {
+    let target = variants[index]
+    func go(on list: HLSMediaPlaylist, _ copy: StreamCopy) -> (status: Int, body: String) {
+      publish(state(of: copy, for: target), until: main.adsUntil)
+      return handOut(list, index, from: copy)
     }
-    if let pinned = pinnedType, let i = types.firstIndex(of: pinned) {
-      types.remove(at: i)
-      types.insert(pinned, at: 0)
+    if let playing, !playing.copy.small, Self.playable(playing.list) {
+      // (Not on a low-latency stream, an ad isn't marked ahead: the next copy in good time.)
+      if !playing.list.goesOn, Date().timeIntervalSince(playing.copy.fetchedAt) > Self.unmarked { askRelay(index, small: false) }
+      return go(on: playing.list, playing.copy)
     }
-    // Copies that showed ads mid-break lately go to the back (still tried, after the rest).
-    let lately = AdsSeenInCopies.recent()
-    if !lately.isEmpty { types = types.filter { !lately.contains($0) } + types.filter { lately.contains($0) } }
-    if config.allowLowQualityBackup { types.append("autoplay") }
-    let usable = types.filter { !contaminated.contains($0) }
-    return usable.isEmpty ? types : usable
-  }
-
-  private var prewarmTask: Task<Void, Never>?
-
-  /// Fetches ad-free-copy candidates ahead of a possible stitched ad, so the switch is instant.
-  private func prewarm(target: HLSVariant) {
-    guard prewarmTask == nil, backupMasters.isEmpty || backupMasters.values.allSatisfy({
-      Date().timeIntervalSince($0.fetchedAt) > config.backupTokenLifetime
-    })
-    else { return }
-    let types = playerTypes()
-    prewarmTask = Task { [weak self] in
-      guard let self else { return }
-      let results = await self.probeAll(types: types, target: target, cached: [:])
-      await self.storePrewarmed(results.values.compactMap(\.master))
-    }
-  }
-
-  private func storePrewarmed(_ masters: [StreamSession.BackupMaster]) {
-    prewarmTask = nil
-    for master in masters { backupMasters[master.type] = master }
-  }
-
-  private func startSearchIfNeeded(target: HLSVariant) {
-    guard searchTask == nil, inBreak, active == nil else { return }
-    if Date().timeIntervalSince(lastSearchEnd) < 6 { return }
-    let types = playerTypes()
-    let cached = backupMasters
-    let breakID = self.breakID
-    let signal = OneShotSignal()
-    searchSignal = signal
-    searchTask = Task { [weak self] in
-      guard let self else { return }
-      let started = Date()
-      let results = await self.probeAll(types: types, target: target, cached: cached)
-      await self.finishSearch(results, types: types, target: target, breakID: breakID, started: started)
-      signal.fire()
-    }
-  }
-
-  private func fillStandby(_ types: [String], target: HLSVariant, breakID: Int) {
-    let cached = backupMasters
-    Task { [weak self] in
-      guard let self else { return }
-      let found = await withTaskGroup(of: (type: String, master: StreamSession.BackupMaster?, clean: Bool, failure: String?).self) {
-        group in
-        for type in types { group.addTask { await self.probe(type: type, target: target, cached: cached[type]) } }
-        var all: [(type: String, master: StreamSession.BackupMaster?, clean: Bool, failure: String?)] = []
-        for await result in group { all.append(result) }
-        return all
+    askRelay(index, small: false)
+    askRelay(index, small: true)
+    if let next = ads.next {
+      ads.next = nil
+      // (Come in just now: as good as looked at again.)
+      var list: HLSMediaPlaylist? = Date().timeIntervalSince(next.at) < 0.7 ? next.list : nil
+      if list == nil, case .success(let again)? = await playlist(of: next.copy, for: target) {
+        note(again.playlist, of: next.copy)
+        list = again.playlist
       }
-      await self.addStandby(found, order: types, breakID: breakID)
+      if let list, !list.segments.isEmpty, list.isClean || list.goesOn {
+        if ads.played == 0 {
+          log.add(
+            String(
+              format: "Past the ad with copies through volunteers' relays (%@), %.1f s after it was marked", next.copy.name,
+              Date().timeIntervalSince(ads.since)))
+        }
+        play(next.copy, low: false)
+        return go(on: list, next.copy)
+      }
     }
+    // What's playing is still the broadcast for a moment.
+    if let playing {
+      if playing.copy.small ? Self.playable(playing.list) : playing.list.goesOn { return go(on: playing.list, playing.copy) }
+    } else if main.goesOn, !told {
+      return handOut(main, index)
+    }
+    if config.allowLowQualityBackup, let copy = smallCopy {
+      if case .success(let list)? = await playlist(of: copy, for: target), Self.playable(list.playlist) {
+        log.add("No full copy in time: the small one (\(copy.name)) for now")
+        play(copy, low: true)
+        return go(on: list.playlist, copy)
+      }
+      ads.known.removeAll { $0.id == copy.id }
+      askRelay(index, small: true)
+    }
+    // Nothing yet. (Anything is told of at once.)
+    if ads.active != nil {
+      ads.active = nil
+      ads.low = false
+      ads.lost = Date()
+    }
+    publishWaiting(until: main.adsUntil)
+    return handOut(main, index)
   }
 
-  private func addStandby(
-    _ found: [(type: String, master: StreamSession.BackupMaster?, clean: Bool, failure: String?)], order: [String], breakID: Int
-  ) {
-    guard breakID == self.breakID, inBreak else { return }
-    for type in order {
-      guard let result = found.first(where: { $0.type == type }), result.clean, let master = result.master else { continue }
-      backupMasters[type] = master
-      if !standby.contains(type) { standby.append(type) }
+  /// Asks a relay for a copy: a fresh one in full quality (`next`), or the small one, unless it's known.
+  /// (Two at once to begin with, a second one beside one that's late.)
+  private func askRelay(_ index: Int, small: Bool) {
+    guard config.backupStreams, !config.relays.isEmpty, small ? smallCopy == nil : ads.next == nil else { return }
+    let now = Date()
+    var asking = ads.asking[small] ?? Asking()
+    let since = asking.at.map { now.timeIntervalSince($0) }
+    let many: Int
+    switch (asking.going, since) {
+    case (0, nil): many = ads.inBreak ? 2 : 1
+    case (_, let since?) where !ads.inBreak && since < 60: return
+    case (0, let since?) where asking.failed < Self.relaysFailing || since > 5: many = 1
+    case (1, let since?) where since > Self.relayLate: many = 1
+    default: return
     }
+    asking.going += many
+    asking.at = now
+    ads.asking[small] = asking
+    ads.known.removeAll { $0.small && !fresh($0) }
+    let id = ads.id
+    for _ in 0..<many { Task { [weak self] in await self?.askOne(index, small: small, break: id) } }
   }
 
-  /// The next copy found clean in this break, if there's one (see `standby`): it's checked again
-  /// on the next playlist, as every copy is.
-  private func takeStandby() -> Bool {
-    while let type = standby.first {
-      standby.removeFirst()
-      guard !contaminated.contains(type), let master = backupMasters[type] else { continue }
-      active = master
-      log.add("Switched to the next ad-free copy found (\(type)) at once")
-      return true
+  private func askOne(_ index: Int, small: Bool, break id: Int) async {
+    var found: (copy: StreamCopy, list: HLSMediaPlaylist)?
+    if let copy = await relayCopy(small: small), index < variants.count,
+      case .success(let list)? = await playlist(of: copy, for: variants[index])
+    {
+      note(list.playlist, of: copy)
+      if Self.playable(list.playlist) { found = (copy, list.playlist) }
     }
-    return false
+    if ads.id == id, var asking = ads.asking[small] {
+      asking.going = max(0, asking.going - 1)
+      asking.failed = found == nil ? asking.failed + 1 : 0
+      ads.asking[small] = asking
+    }
+    if let found {
+      if small {
+        if smallCopy == nil { ads.known.append(found.copy) }
+      } else if ads.inBreak {
+        ads.next = (found.copy, found.list, Date())
+      }
+    }
+    news.tell()
   }
 
-  private func finishSearch(
-    _ results: [Int: (type: String, master: StreamSession.BackupMaster?, clean: Bool, failure: String?)], types: [String],
-    target: HLSVariant, breakID: Int, started: Date
-  ) {
-    searchTask = nil
-    lastSearchEnd = Date()
-    for result in results.values { if let master = result.master { backupMasters[result.type] = master } }
-    guard breakID == self.breakID, inBreak else { return }
-    let clean = types.indices.compactMap { results[$0] }.filter { $0.clean && $0.master != nil }
-    if let winner = clean.first, let master = winner.master {
-      active = master
-      standby = clean.dropFirst().map(\.type)
-      // The search stops at the first clean copy; the ones it didn't hear back from are tried
-      // meanwhile, so there's a standby ready if this one fails.
-      let untried = types.indices.filter { results[$0] == nil }.map { types[$0] }.filter { !contaminated.contains($0) }
-      if !untried.isEmpty { fillStandby(untried, target: target, breakID: breakID) }
-      if winner.type != "autoplay" { pinnedType = winner.type }
-      let label = master.master.bestMatch(for: target)?.label ?? "?"
-      log.add("Switched to ad-free copy (\(winner.type), \(label)) in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+  /// A copy from the next relay in turn.
+  private func relayCopy(small: Bool) async -> StreamCopy? {
+    let token: PlaybackToken
+    if let known = guests[small], Date().timeIntervalSince(known.at) < 300 {
+      token = known.token
     } else {
-      for result in results.values where !result.clean && result.failure == nil { contaminated.insert(result.type) }
-      let tried = types.indices.map { i -> String in
-        guard let r = results[i] else { return "\(types[i]) (timeout)" }
-        return r.clean ? r.type : "\(r.type) (\(r.failure ?? "ads"))"
-      }
-      log.add("No ad-free copy found (tried \(tried.joined(separator: ", "))); hiding the ad")
+      guard
+        let asked = try? await tokens.guestToken(login: login, playerType: small ? AdFreeProxy.smallPlayer : "site", platform: "web")
+      else { return nil }
+      guests[small] = (asked, Date())
+      token = asked
+    }
+    guard let host = AdFreeProxy.nextRelay(of: config.relays),
+      let master = await AdFreeProxy.copy(from: host, login: login, codecs: config.codecs, token: token, http: http).master
+    else { return nil }
+    return newCopy(host, small: small, master: master)
+  }
+
+  /// Streams have been beginning with ads: a relay's copy asked for along with the stream itself.
+  private func askEarly() async {
+    let asked = Date()
+    guard let copy = await relayCopy(small: false) else { return }
+    if case .twitchAdFree = route { return }
+    guard !variants.isEmpty else {
+      ads.known.append(copy)
+      return
+    }
+    await consider(copy, variants.firstIndex { !$0.isAudioOnly } ?? 0, since: asked)
+    news.tell()
+  }
+
+  /// Takes a copy into account: it plays if there's an ad, it's without it, and nothing better plays.
+  private func consider(_ copy: StreamCopy, _ index: Int, since: Date) async {
+    let target = variants[index]
+    var clean = false
+    if case .success(let list)? = await playlist(of: copy, for: target) {
+      note(list.playlist, of: copy)
+      clean = Self.playable(list.playlist)
+    }
+    if !ads.known.contains(where: { $0.id == copy.id }) { ads.known.append(copy) }
+    // (Not one of these, once it's known that the ad gets into them.)
+    guard clean, ads.inBreak, !(ads.midway && !config.relays.isEmpty) else { return }
+    let low = Self.lesser(copy, than: target)
+    if low, ads.active == nil {
+      if config.allowLowQualityBackup { ads.fallback = copy }
+    } else if !low, ads.active == nil || ads.low {
+      let label = copy.master.bestMatch(for: target)?.label ?? "?"
+      log.add("Switched to ad-free copy (\(copy.name), \(label)) in \(Int(Date().timeIntervalSince(since) * 1000)) ms")
+      play(copy, low: false)
+      if AdFreeProxy.all.contains(where: { $0.host == copy.name }) { AdFreeProxy.lastWorkingHost = copy.name }
     }
   }
 
-  private nonisolated func probeAll(
-    types: [String], target: HLSVariant, cached: [String: StreamSession.BackupMaster]
-  ) async -> [Int: (type: String, master: StreamSession.BackupMaster?, clean: Bool, failure: String?)] {
-    typealias Result = (type: String, master: StreamSession.BackupMaster?, clean: Bool, failure: String?)
-    let deadline = config.searchDeadline
-    return await withTaskGroup(of: (Int, Result?).self) { group -> [Int: Result] in
-      for (i, type) in types.enumerated() {
-        group.addTask { (i, await self.probe(type: type, target: target, cached: cached[type])) }
+  /// Looks for a clean copy: the first time in a break by asking for several at once, then by looking
+  /// at those again every couple of seconds (and asking the servers not asked yet). The first clean one
+  /// as good as the stream is used; a lesser one after a moment, until there's a better. `warm`: just
+  /// gets their addresses ready.
+  private func search(_ index: Int, warm: Bool) {
+    let now = Date()
+    guard config.backupStreams, ads.searching == 0, ads.active == nil || ads.low,
+      ads.searched.map({ now.timeIntervalSince($0) >= Self.lookAgain }) ?? true
+    else { return }
+    ads.searched = warm ? nil : now
+    ads.known.removeAll { !fresh($0) }
+    let twitchs = config.backupPlayerTypes + (config.allowLowQualityBackup ? ["autoplay"] : [])
+    if !warm, ads.renewed.map({ now.timeIntervalSince($0) > Self.renew }) ?? true {
+      if ads.renewed != nil {
+        ads.asked.subtract(twitchs)
+        ads.known.removeAll { twitchs.contains($0.name) }
       }
-      group.addTask {
-        try? await Task.sleep(nanoseconds: UInt64(deadline * 1_000_000_000))
-        return (-1, nil)
-      }
-      var results: [Int: Result] = [:]
-      var deadlineHit = false
-      for await (i, result) in group {
-        if i < 0 { deadlineHit = true } else if let result { results[i] = result }
-        // The first clean copy in priority order wins once everything ahead of it has answered.
-        var decided = deadlineHit || results.count == types.count
-        for j in types.indices {
-          guard let r = results[j] else { break }
-          if r.clean {
-            decided = true
-            break
-          }
-        }
-        if decided {
-          group.cancelAll()
-          break
-        }
-      }
-      return results
+      ads.renewed = now
+    }
+    let playing = ads.active?.name
+    var wanted: [String] = []
+    for copy in ads.known where !copy.small && copy.name != playing && !wanted.contains(copy.name) { wanted.append(copy.name) }
+    func new(_ name: String) -> Bool { !ads.asked.contains(name) && !wanted.contains(name) && name != playing }
+    wanted += (twitchs.filter(new) + config.adFreeProxies.filter(new).prefix(Self.atOnce))
+    if !warm { ads.asked.formUnion(wanted) }
+    ads.searching = wanted.count
+    let (id, since) = (ads.id, ads.inBreak ? ads.since : now)
+    for name in wanted {
+      let known = ads.known.first { $0.name == name && !$0.small }
+      Task { [weak self] in await self?.look(at: known, name, index, warm: warm, since: since, break: id) }
     }
   }
 
-  static let proxyPrefix = "server:"
+  private func look(at known: StreamCopy?, _ name: String, _ index: Int, warm: Bool, since: Date, break id: Int) async {
+    var copy = known
+    if copy == nil { copy = await self.copy(name) }
+    if let copy {
+      if !warm {
+        await consider(copy, index, since: since)
+      } else if known == nil {
+        ads.known.append(copy)
+      }
+    }
+    if ads.id == id { ads.searching = max(0, ads.searching - 1) }
+    news.tell()
+  }
 
-  private nonisolated func probe(type: String, target: HLSVariant, cached: StreamSession.BackupMaster?) async
-    -> (type: String, master: StreamSession.BackupMaster?, clean: Bool, failure: String?)
-  {
-    var master = cached
-    if let cached, Date().timeIntervalSince(cached.fetchedAt) >= config.backupTokenLifetime { master = nil }
-    if master == nil, type.hasPrefix(Self.proxyPrefix) {
-      // An ad-free server's copy of the stream.
-      let host = String(type.dropFirst(Self.proxyPrefix.count))
-      guard let url = AdFreeProxy.masterURL(host: host, login: login, codecs: config.codecs, lowLatency: true) else {
-        return (type, nil, false, "bad address")
-      }
-      var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
-      request.setValue(Browser.userAgent, forHTTPHeaderField: "User-Agent")
-      guard let (data, response) = try? await http.data(for: request), response.statusCode == 200,
-        let text = String(data: data, encoding: .utf8), HLS.looksLikePlaylist(data), text.contains("#EXT-X-STREAM-INF")
-      else { return (type, nil, false, "no answer") }
-      master = StreamSession.BackupMaster(type: type, master: HLSMaster.parse(text, base: response.url ?? url), fetchedAt: Date())
+  /// A copy from one of Twitch's players (as a newcomer) or from a server.
+  private func copy(_ name: String) async -> StreamCopy? {
+    if config.adFreeProxies.contains(name) {
+      let relay = AdFreeProxy.isRelay(name)
+      let token = relay ? try? await tokens.guestToken(login: login, playerType: "site", platform: "web") : nil
+      let answer = await AdFreeProxy.copy(from: name, login: login, codecs: config.codecs, token: token, http: http)
+      return answer.master.map { newCopy(name, master: $0) }
     }
-    if master == nil {
-      do {
-        let token = try await tokens.streamToken(login: login, playerType: type, platform: type == "autoplay" ? "android" : "web")
-        let url = Usher.live(login: login, token: token, codecs: config.codecs, lowLatency: true)
-        let (data, response) = try await http.data(for: Usher.playlistRequest(url, timeout: 5))
-        guard response.statusCode == 200, let text = String(data: data, encoding: .utf8), HLS.looksLikePlaylist(data) else {
-          return (type, nil, false, "HTTP \(response.statusCode)")
-        }
-        master = StreamSession.BackupMaster(type: type, master: HLSMaster.parse(text, base: response.url ?? url), fetchedAt: Date())
-      } catch {
-        return (type, nil, false, "failed")
-      }
-    }
-    guard let master, let match = master.master.bestMatch(for: target) else { return (type, master, false, "no match") }
-    switch await fetch(URL(string: match.uri)) {
-    case .success(let copy): return (type, master, copy.playlist.isClean && !copy.playlist.regularSegments.isEmpty, nil)
-    case .failure(let status): return (type, master, false, "HTTP \(status)")
-    }
+    guard let token = try? await tokens.guestToken(login: login, playerType: name, platform: name == "autoplay" ? "android" : "web") else { return nil }
+    let url = Usher.live(login: login, token: token, codecs: config.codecs, lowLatency: true)
+    guard let (data, response) = try? await http.data(for: Usher.playlistRequest(url, timeout: 5)), response.statusCode == 200,
+      HLS.looksLikePlaylist(data), let text = String(data: data, encoding: .utf8)
+    else { return nil }
+    return newCopy(name, master: HLSMaster.parse(text, base: response.url ?? url))
+  }
+
+  /// A copy's playlist for the rendition nearest to `target`.
+  private nonisolated func playlist(of copy: StreamCopy?, for target: HLSVariant) async -> FetchResult? {
+    guard let copy else { return nil }
+    guard let match = copy.master.bestMatch(for: target) else { return .failure(404) }
+    return await fetch(URL(string: match.uri))
   }
 
   // MARK: - Networking
@@ -753,7 +899,9 @@ actor LowLatencySession: PlaylistSource {
       guard response.statusCode == 200 else { return .failure(response.statusCode) }
       guard HLS.looksLikePlaylist(data), let text = String(data: data, encoding: .utf8) else { return .failure(502) }
       let base = response.url ?? url
-      return .success((text, base, HLSMediaPlaylist.parse(text, base: base)))
+      var playlist = HLSMediaPlaylist.parse(text, base: base)
+      playlist.markAnnouncedAds()
+      return .success((text, base, playlist))
     } catch {
       return .failure(504)
     }
@@ -762,9 +910,37 @@ actor LowLatencySession: PlaylistSource {
 
 /// Rewriting Twitch media playlists for the low-latency player.
 enum LowLatencyPlaylist {
-  /// Removes ad markers (and optionally the prefetch hints) and makes every URI absolute, since
-  /// the player loads this playlist from the local server.
-  static func filter(_ text: String, base: URL?, dropPrefetch: Bool) -> String {
+  /// A playlist as it's handed out (see `LowLatencySession.handOut`): its pieces with their numbers,
+  /// and whether it ends early because an ad comes next.
+  static func text(_ list: HLSMediaPlaylist) -> String {
+    var lines = [
+      "#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-TARGETDURATION:\(Int(list.targetDuration.rounded(.up)))",
+      "#EXT-X-MEDIA-SEQUENCE:\(list.segments.first?.sequence ?? 0)",
+    ]
+    var map: String?
+    for segment in list.segments {
+      if segment.discontinuity { lines.append("#EXT-X-DISCONTINUITY") }
+      if let uri = segment.map, uri != map { lines.append("#EXT-X-MAP:URI=\"\(uri)\"") }
+      map = segment.map
+      if segment.isPrefetch {
+        lines.append("#EXT-X-TWITCH-PREFETCH:" + segment.uri)
+        continue
+      }
+      if let date = segment.pdt { lines.append("#EXT-X-PROGRAM-DATE-TIME:" + HLSDate.format(date)) }
+      lines.append(String(format: "#EXTINF:%.3f,live", segment.duration))
+      lines.append(segment.uri)
+    }
+    if let height = list.height { lines.append("#EXT-X-KESTREL-HEIGHT:\(height)") }
+    if list.cut { lines.append(cutTag) }
+    if list.isEnded { lines.append("#EXT-X-ENDLIST") }
+    return lines.joined(separator: "\n") + "\n"
+  }
+
+  /// What comes next is an ad, and was left out.
+  static let cutTag = "#EXT-X-KESTREL-CUT"
+
+  /// Removes ad markers and makes every URI absolute.
+  static func filter(_ text: String, base: URL?) -> String {
     var output: [String] = []
     for raw in HLS.lines(text) {
       // (Lines come without their \r: see HLS.lines.)
@@ -772,7 +948,6 @@ enum LowLatencyPlaylist {
       if line.hasPrefix("#") {
         if isAdTag(line) { continue }
         if line.hasPrefix("#EXT-X-TWITCH-PREFETCH:") {
-          if dropPrefetch { continue }
           output.append("#EXT-X-TWITCH-PREFETCH:" + HLS.resolve(line.dropFirst("#EXT-X-TWITCH-PREFETCH:".count), base: base))
           continue
         }
@@ -844,32 +1019,5 @@ enum LowLatencyPlaylist {
     guard let range = line.range(of: "URI=\""), let end = line[range.upperBound...].firstIndex(of: "\"") else { return line }
     let uri = line[range.upperBound..<end]
     return line.replacingCharacters(in: range.upperBound..<end, with: HLS.resolve(uri, base: base))
-  }
-}
-
-/// Ad-free copies that started showing ads part-way through a break lately (half an hour), across
-/// streams: tried after the others meanwhile.
-enum AdsSeenInCopies {
-  private static let lock = NSLock()
-  nonisolated(unsafe) private static var seen: [String: Date] = [:]
-  static let memory: TimeInterval = 30 * 60
-
-  static func note(_ type: String, at date: Date = Date()) {
-    lock.lock()
-    defer { lock.unlock() }
-    seen[type] = date
-  }
-
-  static func recent(now: Date = Date()) -> Set<String> {
-    lock.lock()
-    defer { lock.unlock() }
-    seen = seen.filter { now.timeIntervalSince($0.value) < memory }
-    return Set(seen.keys)
-  }
-
-  static func reset() {
-    lock.lock()
-    defer { lock.unlock() }
-    seen = [:]
   }
 }
