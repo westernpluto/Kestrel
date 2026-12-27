@@ -3,7 +3,7 @@
 // `channel`, `search`, `settings`, `following`, `emotes`, `emotes-scroll` (scrolled down through
 // them, as a finger would), `emotes-scroll-back` (down, then partway back up),
 // `emotes-pick-scroll` (the fourth section picked in the strip, then scrolled on). `player-controls`
-// and `player-controls-landscape` are paused, so the buttons stay up; `ad` is what's said while an ad's
+// and `player-controls-landscape` are paused, so the buttons stay up; `player-ad` is what's said while an ad's
 // waited out. Without the launch argument it does nothing. `vod` opens a recent VOD (for its seek bar).
 
 import SwiftUI
@@ -61,7 +61,7 @@ enum ScreenTour {
     case "browse": app.tab = .browse
     case "search": app.tab = .search
     case "settings": app.tab = .settings
-    case "channel", "player", "player-stats", "player-landscape", "player-controls", "player-controls-landscape", "ad", "mini", "emotes", "emotes-scroll", "emotes-scroll-back",
+    case "channel", "player", "player-stats", "player-landscape", "player-controls", "player-controls-landscape", "player-ad", "mini", "emotes", "emotes-scroll", "emotes-scroll-back",
       "emotes-pick-scroll":
       // (With the video stats on: what the picture enhancer is doing shows.)
       if screen == "player-stats" { AppSettings.shared.showVideoStats = true }
@@ -80,7 +80,7 @@ enum ScreenTour {
         if screen.hasSuffix("landscape") { OrientationLock.force(.landscape) }
         try? await Task.sleep(nanoseconds: 5_000_000_000)
         NotificationCenter.default.post(name: pausePlayer, object: nil)
-      case "ad":
+      case "player-ad":
         try? await Task.sleep(nanoseconds: 5_000_000_000)
         for index in 0..<3 {
           NotificationCenter.default.post(name: showAd, object: nil)

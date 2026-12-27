@@ -278,6 +278,7 @@ func adSoak(login: String, seconds: Double) async {
   guard let variants = try? await session.start(), !variants.isEmpty else { return report.note("\(login) (ad blocking): didn't start (offline?)") }
   var last: Int?
   var timeline = StreamTimeline()
+  var inits: [String: FMP4Init] = [:]
   var served = 0
   var missing = 0
   var problems: [String] = []
@@ -293,10 +294,14 @@ func adSoak(login: String, seconds: Double) async {
     for segment in regular where last.map({ segment.sequence > $0 }) ?? (segment.sequence == regular.last?.sequence) {
       if let last { missing += segment.sequence - last - 1 }
       last = segment.sequence
-      // (Fragmented MP4 needs its header to be unpacked: only transport streams are looked into.)
-      guard segment.map == nil, let url = URL(string: segment.uri), let data = await get(url) else { continue }
       served += 1
-      var demuxer = TSDemuxer()
+      guard let url = URL(string: segment.uri), let data = await get(url) else { continue }
+      var demuxer = SegmentDemuxer.ts(TSDemuxer())
+      if let map = segment.map {
+        if inits[map] == nil, let header = URL(string: map), let data = await get(header) { inits[map] = FMP4Init.parse(data) }
+        guard let initSegment = inits[map] else { continue }
+        demuxer = .mp4(FMP4Demuxer(initSegment: initSegment))
+      }
       let frames = demuxer.feed(data) + demuxer.flush()
       if demuxer.twitchInfo?.isAd ?? false { problems.append("piece \(segment.sequence) is an ad's") }
       let pictures = frames.compactMap { if case .video(let frame) = $0 { return frame.pts } else { return nil } }
