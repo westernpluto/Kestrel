@@ -121,7 +121,8 @@ enum PlaybackWarmup {
     let playback = settings.sharedPlaybackClient()
     var hosts = ["usher.ttvnw.net"]
     if let near = NearbyPlaylists.cachedHost { hosts.append(near) }
-    hosts += settings.adFreeProxyHosts.prefix(1)
+    // (The volunteers' servers only when they're used from the start.)
+    if settings.adBlocking == .always { hosts += settings.adFreeProxyHosts.prefix(1) }
     let api: HTTPClient = TwitchAPI.shared.playbackHTTP ?? TwitchAPI.shared.http
     // The playlist server on this iPhone, too.
     _ = try? StreamProxy.shared.ensureRunning()
