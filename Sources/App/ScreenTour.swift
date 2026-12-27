@@ -2,8 +2,9 @@
 // .github/workflows/screens.yml): `-KestrelShow browse`, `player`, `player-landscape`, `mini`,
 // `channel`, `search`, `settings`, `following`, `emotes`, `emotes-scroll` (scrolled down through
 // them, as a finger would), `emotes-scroll-back` (down, then partway back up),
-// `emotes-pick-scroll` (the fourth section picked in the strip, then scrolled on). Without the
-// launch argument it does nothing. `vod` opens a recent VOD (for its seek bar).
+// `emotes-pick-scroll` (the fourth section picked in the strip, then scrolled on). `player-controls`
+// and `player-controls-landscape` are paused, so the buttons stay up; `ad` is what's said while an ad's
+// waited out. Without the launch argument it does nothing. `vod` opens a recent VOD (for its seek bar).
 
 import SwiftUI
 
@@ -60,7 +61,7 @@ enum ScreenTour {
     case "browse": app.tab = .browse
     case "search": app.tab = .search
     case "settings": app.tab = .settings
-    case "channel", "player", "player-stats", "player-landscape", "mini", "emotes", "emotes-scroll", "emotes-scroll-back",
+    case "channel", "player", "player-stats", "player-landscape", "player-controls", "player-controls-landscape", "ad", "mini", "emotes", "emotes-scroll", "emotes-scroll-back",
       "emotes-pick-scroll":
       // (With the video stats on: what the picture enhancer is doing shows.)
       if screen == "player-stats" { AppSettings.shared.showVideoStats = true }
@@ -75,6 +76,17 @@ enum ScreenTour {
       try? await Task.sleep(nanoseconds: 6_000_000_000)
       switch screen {
       case "player-landscape": OrientationLock.force(.landscape)
+      case "player-controls", "player-controls-landscape":
+        if screen.hasSuffix("landscape") { OrientationLock.force(.landscape) }
+        try? await Task.sleep(nanoseconds: 5_000_000_000)
+        NotificationCenter.default.post(name: pausePlayer, object: nil)
+      case "ad":
+        try? await Task.sleep(nanoseconds: 5_000_000_000)
+        for index in 0..<3 {
+          NotificationCenter.default.post(name: showAd, object: nil)
+          try? await Task.sleep(nanoseconds: 60_000_000)
+          frame(screen, index)
+        }
       case "mini": withAnimation { app.playerMinimized = true }
       case "emotes": NotificationCenter.default.post(name: openEmotes, object: nil)
       case "emotes-scroll", "emotes-scroll-back", "emotes-pick-scroll":
@@ -168,6 +180,8 @@ enum ScreenTour {
   static let openEmotes = Notification.Name("KestrelTourOpenEmotes")
   /// Asks the player to pause, so its controls stay up (screen tour only).
   static let pausePlayer = Notification.Name("KestrelTourPausePlayer")
+  /// Asks the player to say an ad's being waited out, for a moment (screen tour only).
+  static let showAd = Notification.Name("KestrelTourShowAd")
   /// Asks the emote picker to pick its fourth section, as a tap in its strip would (screen tour only).
   static let pickEmoteSection = Notification.Name("KestrelTourPickEmoteSection")
 }

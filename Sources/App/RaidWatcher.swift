@@ -17,14 +17,6 @@ enum RaidMode: String, CaseIterable, Identifiable {
 
   var title: String {
     switch self {
-    case .follow: return "Follow automatically"
-    case .ask: return "Ask me"
-    case .off: return "Off"
-    }
-  }
-
-  var shortTitle: String {
-    switch self {
     case .follow: return "Follow"
     case .ask: return "Ask"
     case .off: return "Off"

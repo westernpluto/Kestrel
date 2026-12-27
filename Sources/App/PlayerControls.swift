@@ -118,6 +118,9 @@ struct PlayerVideoArea: View {
         .padding(pictureInsets)
         // (Screen tour: paused, so the controls stay up for the picture.)
         .onReceive(NotificationCenter.default.publisher(for: ScreenTour.pausePlayer)) { _ in model.setPaused(true) }
+        .onReceive(NotificationCenter.default.publisher(for: ScreenTour.showAd)) { _ in
+          (model.adState, model.adsUntil, model.coveringAd) = (.covering, Date().addingTimeInterval(24), true)
+        }
         .animation(.easeInOut(duration: 0.25), value: model.phase)
         .animation(.easeInOut(duration: 0.2), value: model.coveringAd)
       if overlayAvailable, chatOverlay, chromeVisible, let chat {
