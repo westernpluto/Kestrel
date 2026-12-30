@@ -498,7 +498,7 @@ struct RecordingsView: View {
     List {
       Section {
         if auto.rules.isEmpty {
-          Text("Tap ⏺ on a channel's page to record it whenever it goes live.")
+          Text("Tap \(Image(systemName: "record.circle")) on a channel's page to record it whenever it goes live.")
             .font(.subheadline).foregroundColor(.secondary)
         }
         ForEach(auto.rules) { rule in
@@ -511,11 +511,13 @@ struct RecordingsView: View {
             }
           }
           .swipeActions(edge: .trailing) {
+            // (Red said outright: the app's own colour took over the system's.)
             Button(role: .destructive) {
               auto.unschedule(rule.login)
             } label: {
               Label("Remove", systemImage: "trash")
             }
+            .tint(.red)
           }
         }
         Toggle("Run in the background", isOn: $auto.runInBackground)
@@ -524,7 +526,7 @@ struct RecordingsView: View {
         Text("Record when live")
       } footer: {
         Text(
-          "Kestrel checks these channels about every minute and starts recording as soon as one goes live, then lets you know (and again when it's done). To do that with the phone locked and Kestrel closed, Run in the background keeps it running by playing silence, mixed in with your other audio; Apple allows that only for apps you install yourself, not App Store apps. It uses some battery while channels are scheduled, and data while recording. If Kestrel is swiped away or the phone restarts, it can't record until it's opened again (iOS may still check now and then and pick it up). With Record on mobile data off, a channel that goes live while you're on mobile data is recorded once you're on Wi-Fi."
+          "Kestrel checks these channels about every minute, records as soon as one goes live, and lets you know.\n\nRun in the background keeps that going while the \(UIDevice.current.model) is locked, by playing silence alongside your other audio. It uses some battery. If you swipe Kestrel away or restart the \(UIDevice.current.model), open it again to carry on recording.\n\nWith Record on mobile data off, recording waits for Wi-Fi."
         )
       }
 
@@ -535,7 +537,7 @@ struct RecordingsView: View {
           }
         }
         if store.recordings.isEmpty {
-          Text("Nothing saved yet. Tap ⏺ while watching a live stream to record it, or ↓ on a video to save it.")
+          Text("Nothing saved yet. Tap \(Image(systemName: "record.circle")) while watching a live stream to record it, or \(Image(systemName: "arrow.down.circle")) on a video to save it.")
             .font(.subheadline).foregroundColor(.secondary)
         }
         ForEach(store.groups) { group in
@@ -553,6 +555,7 @@ struct RecordingsView: View {
             } label: {
               Label("Delete", systemImage: "trash")
             }
+            .tint(.red)
             if store.active[info.id] != nil {
               Button {
                 store.stop(info.id)
@@ -568,7 +571,7 @@ struct RecordingsView: View {
       } footer: {
         if !store.recordings.isEmpty {
           Text(
-            "\(Self.size(store.totalBytes)) on this iPhone. Tap one to watch from the start (or where you left off), even while it's still recording. Swipe left to stop or delete."
+            "\(Self.size(store.totalBytes)) on this \(UIDevice.current.model). Tap one to watch from the start (or where you left off), even while it's still recording. Swipe left to stop or delete."
               + (store.keepDays > 0 ? " Live recordings are deleted \(store.keepDays) days after they end; downloaded videos stay." : "")
           )
         }
@@ -622,7 +625,7 @@ struct RecordingRow: View {
         if let title = info.title, !title.isEmpty {
           Text(title).font(.subheadline).foregroundColor(.secondary).lineLimit(1)
         }
-        Text(details).font(.caption.monospacedDigit()).foregroundColor(.secondary).lineLimit(1)
+        Text(details).font(.caption.monospacedDigit()).foregroundColor(.secondary).lineLimit(2)
       }
       Spacer(minLength: 0)
       if info.duration > 0 {
@@ -708,8 +711,13 @@ struct RecordingPlayerScreen: View {
           .ignoresSafeArea()
         Color.black.opacity(0.001)
           .contentShape(Rectangle())
-          .onTapGesture(count: 2) { withAnimation(.easeInOut(duration: 0.25)) { fill.toggle() } }
-          .onTapGesture { toggleControls() }
+          .onTap(toggleControls, double: { withAnimation(.easeInOut(duration: 0.25)) { fill.toggle() } })
+          // (As in the player: once the controls faded, VoiceOver had no way back to them.)
+          .accessibilityElement()
+          .accessibilityLabel("Video")
+          .accessibilityHint(controlsShown ? "Hides the controls" : "Shows the controls")
+          .accessibilityAddTraits(.isButton)
+          .accessibilityAction(.default, toggleControls)
           .ignoresSafeArea()
         if playback.buffering && !playback.isPaused {
           ProgressView().tint(.white).scaleEffect(1.2).allowsHitTesting(false)
@@ -717,6 +725,7 @@ struct RecordingPlayerScreen: View {
         controls(landscape: landscape)
           .opacity(controlsShown ? 1 : 0)
           .allowsHitTesting(controlsShown)
+          .accessibilityHidden(!controlsShown)
           .animation(.easeInOut(duration: 0.22), value: controlsShown)
         if let skipNotice {
           Label(skipNotice, systemImage: "forward.end.fill")
@@ -961,6 +970,7 @@ struct RecordingPlayerScreen: View {
   private func scheduleHide() {
     hideTask?.cancel()
     controlsVisible = true
+    guard !UIAccessibility.isVoiceOverRunning, !UIAccessibility.isSwitchControlRunning else { return }
     hideTask = Task {
       try? await Task.sleep(nanoseconds: 3_500_000_000)
       guard !Task.isCancelled else { return }
@@ -1309,6 +1319,7 @@ final class RecordingPlayback: NSObject, ObservableObject, AVPictureInPictureCon
     else { return }
     pip.canStartPictureInPictureAutomaticallyFromInline = true
     pip.delegate = self
+    PictureInPictureReturn.shared.watch(pip)
     pipObservation = pip.observe(\.isPictureInPictureActive, options: [.new]) { [weak self] pip, _ in
       let active = pip.isPictureInPictureActive
       Task { @MainActor in self?.pictureInPictureActive = active }

@@ -103,12 +103,17 @@ struct PlayerVideoArea: View {
       // Gestures live on this layer, under everything that can be tapped.
       Color.black.opacity(0.001)
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { doubleTap() }
-        .onTapGesture { toggleControls() }
+        .onTap(toggleControls, double: doubleTap)
         .gesture(swipe)
         .simultaneousGesture(zoom)
         // Keyed to the minimized state, not the animation, so a pull in progress keeps its touch.
         .allowsHitTesting(!minimized)
+        // (VoiceOver had nothing to touch here: once the controls faded, there was no way back.)
+        .accessibilityElement()
+        .accessibilityLabel("Video")
+        .accessibilityHint(controlsShown ? "Hides the controls" : "Shows the controls")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, toggleControls)
       if let audioOnly = model.audioOnly, model.phase == .playing, !model.coveringAd {
         AudioOnlyCard(state: audioOnly, compact: !landscape && !chatOpen)
           .padding(pictureInsets)
@@ -420,6 +425,9 @@ struct PlayerVideoArea: View {
   private func scheduleHide(after seconds: Double) {
     hideTask?.cancel()
     controlsVisible = true
+    // (Moving through them with VoiceOver or Switch Control takes longer than any timer, and isn't
+    // a touch that keeps them up.)
+    guard !UIAccessibility.isVoiceOverRunning, !UIAccessibility.isSwitchControlRunning else { return }
     hideTask = Task {
       try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
       guard !Task.isCancelled else { return }
@@ -551,6 +559,9 @@ struct PlayerControls: View {
     .opacity(visible ? 1 : 0)
     .animation(.easeInOut(duration: 0.22), value: visible)
     .allowsHitTesting(visible)
+    .accessibilityHidden(!visible)
+    // (Two rows of buttons on a small picture: past this the text pushed them off it.)
+    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
   }
 
   private var topBar: some View {
@@ -691,10 +702,12 @@ struct PlayerControls: View {
         if !viewersShownElsewhere {
           if level < 3, let viewers = model.stream?.viewers {
             Label(Format.viewers(viewers), systemImage: "person.fill")
+              .accessibilityElement(children: .ignore)
               .accessibilityLabel("\(Format.viewers(viewers)) watching")
           }
           if level < 2, let started = model.startedAt {
             Label { UptimeText(since: started, ticking: visible) } icon: { Image(systemName: "clock") }
+              .accessibilityElement(children: .ignore)
               .accessibilityLabel("Live for \(Format.uptime(since: started) ?? "")")
           }
         }
@@ -1244,6 +1257,8 @@ struct StreamInfoBar: View {
       }
     }
     .padding(.horizontal, 12)
+    // (The bar's height is fixed: at the largest text sizes its two lines ran out over the video.)
+    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     .frame(maxHeight: .infinity)
     .contentShape(Rectangle())
     // Tapping the bar's empty space puts the keyboard away, like anywhere outside the message box.
@@ -1262,20 +1277,23 @@ struct StreamInfoBar: View {
           Text(model.channel?.name ?? "").font(.footnote.weight(.semibold)).foregroundColor(.white.opacity(0.85))
           if case .video(let video) = target {
             if let category = video.categoryName {
-              Text("· \(category)").font(.footnote).foregroundColor(.accentTeal)
+              Text("· \(category)").font(.footnote).foregroundColor(.accentTeal).accessibilityLabel(category)
             }
             if video.createdAt != nil {
               Text("· \(Format.relative(video.createdAt))").font(.footnote).foregroundColor(.secondary)
+                .accessibilityLabel(Format.relative(video.createdAt))
             }
           } else {
             if let category = model.stream?.category?.name {
-              Text("· \(category)").font(.footnote).foregroundColor(.accentTeal)
+              Text("· \(category)").font(.footnote).foregroundColor(.accentTeal).accessibilityLabel(category)
             }
             if let started = model.startedAt {
               HStack(spacing: 0) {
                 Text("· ")
                 UptimeText(since: started)
               }
+              .accessibilityElement(children: .ignore)
+              .accessibilityLabel("live for \(Format.uptime(since: started) ?? "")")
               .font(.footnote.monospacedDigit()).foregroundColor(.secondary)
             }
           }
@@ -1299,6 +1317,8 @@ struct StreamInfoBar: View {
 struct StreamDetailsPanel: View {
   @ObservedObject var model: PlayerModel
   let target: PlaybackTarget
+  /// Space for more than the details themselves (iPhone Duo open or folded like a book, iPad).
+  var roomy = false
   @EnvironmentObject private var app: AppModel
 
   var body: some View {
@@ -1314,6 +1334,14 @@ struct StreamDetailsPanel: View {
           WrapLayout(spacing: 6, lineSpacing: 6) {
             ForEach(tags, id: \.self) { TagChip(text: $0) }
           }
+        }
+        if roomy, case .live(let channel) = target, let category = model.stream?.category {
+          MoreInCategory(category: category, watching: channel.id)
+            .id(category.id)
+            .padding(.top, 4)
+        } else if roomy, case .video(let video) = target, let owner = video.owner {
+          MoreVideos(owner: owner, watching: video.id)
+            .padding(.top, 4)
         }
       }
       .padding(.horizontal, 16)
@@ -1338,6 +1366,7 @@ struct StreamDetailsPanel: View {
             Text("Live for ")
             UptimeText(since: started)
           }
+          .accessibilityElement(children: .combine)
         } icon: {
           Image(systemName: "clock")
         }
@@ -1375,6 +1404,64 @@ struct StreamDetailsPanel: View {
   private var tags: [String] {
     if case .live = target { return model.stream?.tags ?? [] }
     return []
+  }
+}
+
+/// Other live streams in the same category, under the details where there's room for them (that part
+/// of iPhone Duo's inner screen was left black). A tap switches to one.
+private struct MoreInCategory: View {
+  let category: Category
+  /// The channel being watched (left out).
+  let watching: String
+  @State private var streams: [LiveStream] = []
+
+  var body: some View {
+    let others = streams.filter { $0.channel.id != watching }.prefix(12)
+    VStack(alignment: .leading, spacing: 10) {
+      if !others.isEmpty {
+        Text("More in \(category.name)").font(.headline).foregroundColor(.white).lineLimit(1)
+          .accessibilityAddTraits(.isHeader)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 14, alignment: .top)], alignment: .leading, spacing: 16) {
+          ForEach(Array(others)) { StreamCard(stream: $0, showChannel: true, showCategory: false) }
+        }
+      }
+    }
+    .animation(.easeOut(duration: 0.25), value: streams.isEmpty)
+    .task {
+      // (After the stream itself has started: it has the connection to itself until then.)
+      try? await Task.sleep(nanoseconds: 1_500_000_000)
+      guard streams.isEmpty, !Task.isCancelled else { return }
+      let languages = StreamFilter.shared.snapshot.languages
+      if let page = try? await TwitchAPI.shared.categoryStreams(id: category.id, first: 13, languages: languages) { streams = page.items }
+    }
+  }
+}
+
+/// The channel's other videos, under a video's details where there's room for them.
+private struct MoreVideos: View {
+  let owner: Channel
+  /// The video being watched (left out).
+  let watching: String
+  @State private var videos: [Video] = []
+
+  var body: some View {
+    let others = videos.filter { $0.id != watching }.prefix(12)
+    VStack(alignment: .leading, spacing: 10) {
+      if !others.isEmpty {
+        Text("More from \(owner.name)").font(.headline).foregroundColor(.white).lineLimit(1)
+          .accessibilityAddTraits(.isHeader)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 14, alignment: .top)], alignment: .leading, spacing: 16) {
+          ForEach(Array(others)) { VideoRow(video: $0, card: true) }
+        }
+      }
+    }
+    .animation(.easeOut(duration: 0.25), value: videos.isEmpty)
+    .task {
+      // (After the video itself has started: it has the connection to itself until then.)
+      try? await Task.sleep(nanoseconds: 1_500_000_000)
+      guard videos.isEmpty, !Task.isCancelled else { return }
+      if let page = try? await TwitchAPI.shared.videos(login: owner.login, first: 13) { videos = page.items }
+    }
   }
 }
 
@@ -1620,7 +1707,7 @@ struct RecordButton: View {
 
     var body: some View {
       Menu {
-        Section("Record, saved on this iPhone") {
+        Section("Record, saved on this \(UIDevice.current.model)") {
           ForEach(options, id: \.self) { label in
             Button("\(label) · \(RecordQuality.sizePerHour(label))") { start(label) }
           }

@@ -426,6 +426,24 @@ extension Color {
 
 // MARK: - The poll above chat
 
+/// A small button on a banner over chat: easy to hit (the bare icon was a few points across), without
+/// making the banner taller.
+private struct BannerButton: View {
+  let systemImage: String
+  let label: String
+  var action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: systemImage).font(.caption.weight(.bold))
+        .frame(width: 30, height: 20)
+        .contentShape(Rectangle().inset(by: -10))
+    }
+    .buttonStyle(PressableStyle(scale: 0.9))
+    .accessibilityLabel(label)
+  }
+}
+
 struct PollBanner: View {
   @ObservedObject var community: CommunityModel
   @State private var expanded = true
@@ -442,12 +460,10 @@ struct PollBanner: View {
           } else if !poll.isActive {
             Text("Ended").font(.caption.weight(.semibold)).foregroundColor(.secondary)
           }
-          Button {
+          BannerButton(systemImage: expanded ? "chevron.up" : "chevron.down", label: expanded ? "Show less" : "Show more") {
             withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
-          } label: {
-            Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption.weight(.bold))
           }
-          Button { community.dismissPoll() } label: { Image(systemName: "xmark").font(.caption.weight(.bold)) }
+          BannerButton(systemImage: "xmark", label: "Close") { community.dismissPoll() }
         }
         if expanded {
           ForEach(poll.choices) { choice in choiceRow(choice, poll: poll) }
@@ -521,12 +537,10 @@ struct PredictionBanner: View {
           } else if !prediction.isOpen {
             Text("Closed").font(.caption.weight(.semibold)).foregroundColor(.secondary)
           }
-          Button {
+          BannerButton(systemImage: expanded ? "chevron.up" : "chevron.down", label: expanded ? "Show less" : "Show more") {
             withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
-          } label: {
-            Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption.weight(.bold))
           }
-          Button { community.dismissPrediction() } label: { Image(systemName: "xmark").font(.caption.weight(.bold)) }
+          BannerButton(systemImage: "xmark", label: "Close") { community.dismissPrediction() }
         }
         if expanded {
           HStack(spacing: 6) {

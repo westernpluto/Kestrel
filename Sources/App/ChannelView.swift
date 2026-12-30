@@ -12,7 +12,7 @@ final class ChannelModel: ObservableObject {
 
   nonisolated init(login: String) {
     self.login = login
-    videos = Paginator { try await TwitchAPI.shared.videos(login: login, after: $0) }
+    videos = Paginator { try await TwitchAPI.shared.videos(login: login, after: $0, first: 100) }
   }
 
   func load() async {
@@ -47,14 +47,8 @@ struct ChannelView: View {
 
   var body: some View {
     FeedList(refresh: { [model] in await model.load() }) {
-      header.feedRow(top: 12, bottom: 8)
-      if let stream = model.page?.stream {
-        VStack(alignment: .leading, spacing: 6) {
-          Text("Live now").font(.headline)
-          StreamCard(stream: stream)
-        }
-        .feedRow(top: 6, bottom: 10)
-      } else if model.page != nil {
+      ChannelTop(channel: current, page: model.page)
+      if model.page != nil, model.page?.stream == nil {
         HStack(spacing: 8) {
           Image(systemName: "moon.zzz").foregroundColor(.secondary)
           Text(model.page?.lastBroadcast.map { "Offline · last live \(Format.relative($0))" } ?? "Offline")
@@ -77,9 +71,6 @@ struct ChannelView: View {
         .font(.subheadline)
         .feedRow()
       }
-      if let description = model.page?.description, !description.isEmpty {
-        Text(description).font(.footnote).foregroundColor(.secondary).feedRow()
-      }
       if let error = model.error { ErrorBanner(message: error) { Task { await model.load() } }.feedRow() }
       VideoRows(paginator: model.videos)
     }
@@ -92,18 +83,61 @@ struct ChannelView: View {
     }
   }
 
+}
+
+/// The top of a channel's page: who they are, their stream if they're live, and what they say about
+/// themselves. One above the other on a phone; on a wide screen the stream sits beside the rest (it
+/// filled iPhone Duo's inner screen from side to side, with everything else pushed out of sight).
+private struct ChannelTop: View {
+  let channel: Channel
+  let page: ChannelPage?
+  @Environment(\.feedWidth) private var width
+  @Environment(\.feedFoldGap) private var foldGap
+
+  var body: some View {
+    if width >= 600, let stream = page?.stream {
+      // Two halves, so iPhone Duo's fold runs between them.
+      HStack(alignment: .top, spacing: max(20, foldGap)) {
+        StreamCard(stream: stream).frame(maxWidth: .infinity)
+        VStack(alignment: .leading, spacing: 14) {
+          header
+          about(lines: 8)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+      }
+      .feedRow(top: 12, bottom: 12)
+    } else {
+      header.feedRow(top: 12, bottom: 8)
+      if let stream = page?.stream {
+        VStack(alignment: .leading, spacing: 6) {
+          Text("Live now").font(.headline)
+          StreamCard(stream: stream)
+        }
+        .feedRow(top: 6, bottom: 10)
+      }
+      if !(page?.description ?? "").isEmpty { about(lines: nil).feedRow() }
+    }
+  }
+
   private var header: some View {
     HStack(spacing: 14) {
-      Avatar(url: current.profileImageURL, size: 64)
+      Avatar(url: channel.profileImageURL, size: 64)
       VStack(alignment: .leading, spacing: 3) {
-        Text(current.name).font(.title3.weight(.bold))
-        if let followers = model.page?.followers {
+        Text(channel.name).font(.title3.weight(.bold)).lineLimit(1).minimumScaleFactor(0.6)
+        if let followers = page?.followers {
           Text("\(Format.viewers(followers)) followers").font(.subheadline).foregroundColor(.secondary)
         }
       }
       Spacer()
-      AutoRecordButton(channel: current)
-      FollowButton(channel: current, font: .title2, tint: .primary)
+      AutoRecordButton(channel: channel)
+      FollowButton(channel: channel, font: .title2, tint: .primary)
+    }
+  }
+
+  @ViewBuilder
+  private func about(lines: Int?) -> some View {
+    if let description = page?.description, !description.isEmpty {
+      Text(description).font(.footnote).foregroundColor(.secondary).lineLimit(lines)
     }
   }
 }
@@ -118,25 +152,45 @@ struct VideoRows: View {
     }
     // Rows on a phone; two (or more) columns of them on a wide screen. Hold one to download it.
     // (UIKit's hold menu lifts just the video held, even with several in a list row.)
-    AdaptiveFeed(items: paginator.items, tileWidth: 320, reached: { paginator.loadMoreIfNeeded(current: $0) }) { video in
-      HoldMenuTile(cornerRadius: 8, menu: { VideoMenu.make(video) }) { VideoRow(video: video) }
+    AdaptiveFeed(items: paginator.items, reached: { paginator.loadMoreIfNeeded(current: $0) }) { VideoTile(video: $0) }
+    if paginator.isLoading {
+      ProgressView().frame(maxWidth: .infinity).padding().feedRow()
+    } else if paginator.cutShort {
+      ListEnd(message: "Twitch only lists this channel's latest \(paginator.items.count) videos here.").feedRow()
     }
-    if paginator.isLoading { ProgressView().frame(maxWidth: .infinity).padding().feedRow() }
+  }
+}
+
+/// A VOD in a feed: a row on a phone, a card with a big picture in columns (a row squeezed into one
+/// left its title and details a few letters each).
+private struct VideoTile: View {
+  let video: Video
+  @Environment(\.feedColumns) private var columns
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  var body: some View {
+    let card = columns > 1 || typeSize.isAccessibilitySize
+    HoldMenuTile(cornerRadius: card ? 10 : 8, menu: { VideoMenu.make(video) }) { VideoRow(video: video, card: card) }
   }
 }
 
 /// A VOD in a list: tap to watch. Shows when it's downloading or saved.
 struct VideoRow: View {
   let video: Video
+  /// The picture above the words instead of beside them.
+  var card = false
   @ObservedObject private var history = WatchHistory.shared
 
   var body: some View {
     Button {
       AppModel.shared.playing = .video(video)
     } label: {
-      HStack(alignment: .top, spacing: 12) {
-        thumbnail
-          .frame(width: 156, height: 88)
+      let layout = card ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+      layout {
+        Color.clear
+          .aspectRatio(16 / 9, contentMode: .fit)
+          .frame(width: card ? nil : 156)
+          .overlay { thumbnail }
           .overlay(alignment: .bottomTrailing) {
             Text(Format.duration(video.lengthSeconds)).font(.caption2.monospacedDigit())
               .padding(.horizontal, 4).padding(.vertical, 1)
@@ -154,8 +208,9 @@ struct VideoRow: View {
             .font(.caption).foregroundColor(.secondary).lineLimit(1)
           Text("\(Format.viewers(video.viewCount)) views").font(.caption).foregroundColor(.secondary)
         }
-        Spacer(minLength: 0)
+        if !card { Spacer(minLength: 0) }
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
       .contentShape(Rectangle())
     }
     .buttonStyle(PressableStyle(scale: 0.98))
@@ -177,7 +232,7 @@ struct VideoRow: View {
         .foregroundColor(.white.opacity(0.55))
       }
     } else {
-      RemoteImage(url: TwitchAPI.image(video.previewURL, width: 320, height: 180))
+      RemoteImage(url: TwitchAPI.image(video.previewURL, width: card ? 640 : 320, height: card ? 360 : 180))
     }
   }
 

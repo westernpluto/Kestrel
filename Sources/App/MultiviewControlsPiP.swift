@@ -244,6 +244,7 @@ final class MultiviewControlsPiP: NSObject, AVPictureInPictureControllerDelegate
     // Live: no skipping back and forth (the window showed 10-second skip buttons).
     pip.requiresLinearPlayback = true
     pip.delegate = self
+    PictureInPictureReturn.shared.watch(pip)
     possibleObservation = pip.observe(\.isPictureInPicturePossible, options: [.new]) { [weak self] pip, _ in
       guard pip.isPictureInPicturePossible, let owner = self else { return }
       Task { @MainActor in

@@ -102,6 +102,26 @@ enum MultiviewLayout {
     return rects
   }
 
+  /// iPhone Duo partly folded, with chat showing: the pictures on one side of the fold, chat on the
+  /// other (folded like a book: left and right; like a laptop: above and below). Nil when the fold
+  /// doesn't leave both sides enough room. (Chat kept its usual column otherwise, and the pictures
+  /// on its side of the fold got what was left: a sliver.)
+  static func aroundFold(_ crease: CGRect, in size: CGSize) -> (pictures: CGRect, chat: CGRect)? {
+    guard crease.width > 0, crease.height > 0 else { return nil }
+    if crease.height > crease.width {
+      guard crease.minX >= 240, size.width - crease.maxX >= 240 else { return nil }
+      return (
+        CGRect(x: 0, y: 0, width: crease.minX, height: size.height),
+        CGRect(x: crease.maxX, y: 0, width: size.width - crease.maxX, height: size.height)
+      )
+    }
+    guard crease.minY >= 200, size.height - crease.maxY >= 200 else { return nil }
+    return (
+      CGRect(x: 0, y: 0, width: size.width, height: crease.minY),
+      CGRect(x: 0, y: crease.maxY, width: size.width, height: size.height - crease.maxY)
+    )
+  }
+
   /// The smallest of Twitch's usual picture heights that still looks sharp in a picture `points`
   /// tall (nil: any); a picture that isn't being listened to settles for a little less.
   static func heightCap(points: CGFloat, scale: CGFloat, heard: Bool) -> Int? {

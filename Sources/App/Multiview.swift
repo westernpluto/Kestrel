@@ -571,7 +571,7 @@ struct MultiviewScreen: View {
     let keyboardSpace = keyboard.overlap > 0 ? max(0, keyboard.overlap + 14 - safeBottom) : 0
     let areas = Self.areas(
       size: size, safeBottom: safeBottom, landscape: landscape, chat: showChat, keyboardSpace: keyboardSpace,
-      count: model.tiles.count, focus: focus, chatWidth: resizedChat ?? size.width * chatShare, fold: crease != nil)
+      count: model.tiles.count, focus: focus, chatWidth: resizedChat ?? size.width * chatShare, crease: crease)
     let rects = layout(
       in: areas.grid.size,
       crease: crease.flatMap { $0.intersects(areas.grid) ? $0.offsetBy(dx: -areas.grid.minX, dy: -areas.grid.minY) : nil })
@@ -696,7 +696,7 @@ struct MultiviewScreen: View {
           )
           .offset(x: areas.chat.minX, y: areas.chat.minY)
           .transition(.move(edge: landscape ? .trailing : .bottom).combined(with: .opacity))
-        if landscape {
+        if landscape, !areas.foldAligned {
           chatDivider(areas, width: size.width)
         }
       }
@@ -748,6 +748,8 @@ struct MultiviewScreen: View {
   private struct Areas {
     var grid: CGRect
     var chat: CGRect
+    /// Chat has its own side of iPhone Duo's fold (nothing to drag wider).
+    var foldAligned = false
   }
 
   /// Landscape: the pictures at full height, chat in a column on the right. Portrait: the pictures
@@ -781,15 +783,18 @@ struct MultiviewScreen: View {
 
   private static func areas(
     size: CGSize, safeBottom: CGFloat, landscape: Bool, chat: Bool, keyboardSpace: CGFloat, count: Int, focus: Bool,
-    chatWidth preferred: CGFloat, fold: Bool
+    chatWidth preferred: CGFloat, crease: CGRect?
   ) -> Areas {
+    if chat, let crease, let sides = MultiviewLayout.aroundFold(crease, in: CGSize(width: size.width, height: size.height + safeBottom)) {
+      return Areas(grid: sides.pictures, chat: sides.chat, foldAligned: true)
+    }
     if landscape {
       var chatWidth = chat ? min(max(preferred, minChat), maxChat(size.width)).rounded() : 0
       var gridWidth = size.width - chatWidth - (chat ? 1 : 0)
       // Down to the window's bottom edge, the pictures centred in all of it (stopping at the home
       // indicator's band left them high, with black under them).
       let gridHeight = size.height + safeBottom
-      if chat, !fold, count > 0 {
+      if chat, crease == nil, count > 0 {
         // Width the pictures can't use (they're as tall as the window allows already) goes to
         // chat instead of black bars beside them.
         let probe = CGSize(width: gridWidth, height: gridHeight)

@@ -51,6 +51,11 @@ struct RootView: View {
   @EnvironmentObject private var settings: AppSettings
   @ObservedObject private var navigation = AppModel.shared.navigation
 
+  /// The player or multi-view fills the screen.
+  private var covered: Bool {
+    (app.playing != nil && !app.playerMinimized) || (app.multiview != nil && !app.multiviewMinimized)
+  }
+
   var body: some View {
     ZStack {
       // The system tab bar: the floating Liquid Glass bar (slide a finger along it to switch
@@ -82,6 +87,8 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.3), value: app.multiview?.id)
       }
       .background(FollowNoticeAlert())
+      // (Covered by the player or multi-view, VoiceOver still walked through all of it.)
+      .accessibilityHidden(covered)
       // The player sits over the app (not in a separate screen) so it can shrink into the mini
       // player and keep playing while you browse.
       if let target = app.playing, let key = app.playerKey {

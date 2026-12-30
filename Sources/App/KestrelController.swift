@@ -303,6 +303,12 @@ final class KestrelController {
       engine.setCap(nil)
       return
     }
+    #if targetEnvironment(simulator)
+      // The simulator can't decode the qualities Twitch makes itself (every frame fails, -8969; an
+      // iPhone and a Mac decode them all): only the broadcaster's own, or there's nothing to see.
+      engine.setCap(nil)
+      return
+    #endif
     // (Auto within the cap: it still steps down when the connection can't carry even that.)
     let pick = videoIndices.first { min(variants[$0].width, variants[$0].height) <= height } ?? videoIndices.last
     engine.setCap(pick)
@@ -411,6 +417,7 @@ final class KestrelController {
         if !active { self?.windowClosedMaybeDrop() }
       }
     }
+    PictureInPictureReturn.shared.watch(controller)
     pip = controller
     pipDelegate = delegate
     pipLayer = engine.displayLayer
@@ -455,6 +462,7 @@ final class KestrelController {
         if !active { self?.windowClosedMaybeDrop() }
       }
     }
+    PictureInPictureReturn.shared.watch(controller)
     pip = controller
     callDelegate = delegate
   }

@@ -342,6 +342,9 @@ final class ChatController: ObservableObject {
       pending = []
       messages = []
       onUpdate(true)
+      // (At the start of a broadcast nothing's said for half a minute or so: an empty panel looked
+      // broken.)
+      if isReplay, position < 20 { enqueue(ChatMessage(notice: "Chat from the broadcast shows here as the video plays."), live: false) }
     }
     releaseReplay()
     fetchReplayIfNeeded(videoID: videoID)
@@ -393,7 +396,7 @@ final class ChatController: ObservableObject {
         replay.failed(generation: generation)
         if generation == replay.generation {
           ActivityLog.shared.add("Chat replay: \(error.localizedDescription)")
-          if messages.isEmpty && pending.isEmpty {
+          if (messages + pending).allSatisfy({ $0.kind == .notice }) {
             let text = rewindReplay ? "Chat from this part of the stream isn't available yet." : "Chat replay isn't available for this video right now."
             enqueue(ChatMessage(notice: text), live: false)
           }
@@ -1049,9 +1052,19 @@ final class ChatMessageView: UIView {
   private let container = NSTextContainer(size: .zero)
   fileprivate var imageViews: [LoadingImageView] = []
   private var slots: [RenderedMessage.Slot] = []
+  /// What it shows, for VoiceOver (the line is drawn, not a label: every one read as blank). Put
+  /// into words only when asked for.
+  var message: ChatMessage?
+
+  override var accessibilityLabel: String? {
+    get { message?.spoken }
+    set {}
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    isAccessibilityElement = true
+    accessibilityTraits = .staticText
     manager.addTextContainer(container)
     storage.addLayoutManager(manager)
     container.lineFragmentPadding = 0
@@ -1446,6 +1459,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
       guard let cell = tableView.cellForRow(at: IndexPath(row: row, section: 0)) as? ChatCell,
         let fresh = rendered[key(displayed[row])]
       else { continue }
+      cell.messageView.message = displayed[row]
       cell.messageView.show(fresh)
     }
     guard heightChanged else { return }
@@ -1557,6 +1571,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
     let cell = tableView.dequeueReusableCell(withIdentifier: "chat", for: indexPath) as! ChatCell
     let result = render(displayed[indexPath.row])
+    cell.messageView.message = displayed[indexPath.row]
     cell.messageView.show(result)
     cell.contentView.backgroundColor =
       result.highlighted ? ChatRenderer.accent.withAlphaComponent(style == .overlay ? 0.3 : 0.14) : .clear

@@ -33,7 +33,7 @@ struct SettingsView: View {
         Text("Twitch account")
       } footer: {
         if account.session == nil {
-          Text("Sign in to chat as yourself and see who you follow. Your login stays on this iPhone and only goes to Twitch.")
+          Text("Sign in to chat as yourself and see who you follow. Your login stays on this \(UIDevice.current.model) and only goes to Twitch.")
         }
       }
 
@@ -126,7 +126,7 @@ struct SettingsView: View {
       } header: {
         Text("If something's wrong")
       } footer: {
-        Text("Apple's player is several seconds further behind live, for a stream that misbehaves in Kestrel's. Reset erases everything stored on this iPhone: your login, follows added in Kestrel, watch progress, history, settings and pictures.\n\nKestrel \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
+        Text("Apple's player is several seconds further behind live, for a stream that misbehaves in Kestrel's. Reset erases everything stored on this \(UIDevice.current.model): your login, follows added in Kestrel, watch progress, history, settings, recordings and downloaded videos.\n\nKestrel \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
       }
       Section { MiniPlayerSpacer() }
     }
@@ -144,11 +144,21 @@ struct SettingsView: View {
         }
       }
     } message: {
-      Text("Your Twitch login, follows added in Kestrel, watch progress, search history and settings are deleted. Your Twitch account itself isn't changed.")
+      Text(resetWarning)
     }
     .confirmationDialog("Sign out of Twitch?", isPresented: $confirmSignOut, titleVisibility: .visible) {
       Button("Sign out", role: .destructive) { account.signOut() }
     }
+  }
+
+  /// What Reset deletes. Recordings and downloads can't be had again, so those come first, with how
+  /// many there are (they went without a word).
+  private var resetWarning: String {
+    let saved = RecordingStore.shared.recordings
+    let size = ByteCountFormatter.string(fromByteCount: saved.reduce(Int64(0)) { $0 + $1.bytes }, countStyle: .file)
+    let videos = saved.count == 1 ? "The recording or downloaded video saved in Kestrel (\(size))" : "All \(saved.count) recordings and downloaded videos saved in Kestrel (\(size))"
+    let rest = "our Twitch login, follows added in Kestrel, watch progress, search history and settings are deleted"
+    return (saved.isEmpty ? "Y\(rest)." : "\(videos), y\(rest). This can't be undone.") + " Your Twitch account itself isn't changed."
   }
 
   private var turboText: String {
@@ -278,10 +288,12 @@ struct AdBlockingView: View {
         }
         Spacer()
         if settings.adBlocking == value {
-          Image(systemName: "checkmark").foregroundColor(.accentTeal)
+          Image(systemName: "checkmark").foregroundColor(.accentTeal).accessibilityHidden(true)
         }
       }
     }
+    // (VoiceOver couldn't tell which one is picked.)
+    .accessibilityAddTraits(settings.adBlocking == value ? .isSelected : [])
   }
 }
 

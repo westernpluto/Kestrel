@@ -65,6 +65,8 @@ struct Page<Item: Sendable>: Sendable {
   var items: [Item]
   var cursor: String?
   var hasNextPage: Bool
+  /// There is more, but Twitch wouldn't send it (it only gives other apps a list's first page).
+  var cutShort = false
 }
 
 struct ChannelSearchResult: Identifiable, Hashable, Sendable {
@@ -110,6 +112,7 @@ enum TwitchAPIError: Error, LocalizedError {
   case http(Int)
   case decoding
   case noToken
+  case listRefused
 
   var errorDescription: String? {
     switch self {
@@ -117,6 +120,7 @@ enum TwitchAPIError: Error, LocalizedError {
     case .http(let status): return "Twitch returned HTTP \(status)."
     case .decoding: return "Unexpected response from Twitch."
     case .noToken: return "Twitch didn't return a playback token (the channel may be offline)."
+    case .listRefused: return "Twitch didn't send this list. Try again in a moment."
     }
   }
 }
@@ -312,7 +316,14 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
       watchedAt: j["self"]["viewingHistory"]["updatedAt"].date)
   }
 
-  private static func page<T>(_ connection: JSONValue, _ map: (JSONValue) -> T?) -> Page<T> {
+  /// - Parameter cursor: what the page was asked for after (nil: the first one).
+  static func page<T>(_ connection: JSONValue, after cursor: String?, _ map: (JSONValue) -> T?) throws -> Page<T> {
+    // A refusal is an empty answer with the reason beside it. It read as "nothing more" (the lists
+    // stopped without a word), and as "no one is live" on a first page.
+    if connection.isNull {
+      guard cursor != nil else { throw TwitchAPIError.listRefused }
+      return Page(items: [], cursor: nil, hasNextPage: false, cutShort: true)
+    }
     let edges = connection["edges"].array
     return Page(
       items: edges.compactMap { map($0["node"]) }, cursor: edges.last?["cursor"].string,
@@ -342,7 +353,7 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
         }
       }
       """, variables: Self.vars(variables, after: cursor))
-    return Self.page(data["streams"]) { Self.stream($0) }
+    return try Self.page(data["streams"], after: cursor) { Self.stream($0) }
   }
 
   func topCategories(after cursor: String? = nil, first: Int = 40) async throws -> Page<Category> {
@@ -355,7 +366,7 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
         }
       }
       """, variables: Self.vars(["first": first], after: cursor))
-    return Self.page(data["games"]) { Self.category($0) }
+    return try Self.page(data["games"], after: cursor) { Self.category($0) }
   }
 
   func categoryStreams(
@@ -374,7 +385,7 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
         }
       }
       """, variables: Self.vars(variables, after: cursor))
-    return Self.page(data["game"]["streams"]) { Self.stream($0) }
+    return try Self.page(data["game"]["streams"], after: cursor) { Self.stream($0) }
   }
 
   // MARK: Search
@@ -491,8 +502,9 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
       variables: Self.vars(
         ["login": login.lowercased(), "sort": "TIME", "types": ["ARCHIVE", "HIGHLIGHT", "UPLOAD"], "first": first],
         after: cursor), authenticated: withHistory)
-    let owner = Self.channel(data["user"])
-    return Self.page(data["user"]["videos"]) { Self.video($0, owner: owner) }
+    // (No such channel: no videos, not a refusal.)
+    guard let owner = Self.channel(data["user"]) else { return Page(items: [], cursor: nil, hasNextPage: false) }
+    return try Self.page(data["user"]["videos"], after: cursor) { Self.video($0, owner: owner) }
   }
 
   // MARK: Chat badges

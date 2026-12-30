@@ -3,6 +3,7 @@ build/
 *.ipa
 vendor/
 build-tv/
+build-sim/
 
 # Signing keys never go in the repository.
 *.jks

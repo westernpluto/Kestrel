@@ -46,7 +46,7 @@ final class WatchHistory: ObservableObject {
       } catch {
         if !syncFailureLogged {
           syncFailureLogged = true
-          ActivityLog.shared.add("Couldn't save your place in the VOD to Twitch (\(error.localizedDescription)); it's kept on this iPhone")
+          ActivityLog.shared.add("Couldn't save your place in the VOD to Twitch (\(error.localizedDescription)); it's kept on this device")
         }
       }
     }

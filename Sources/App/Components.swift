@@ -6,9 +6,13 @@ final class Paginator<Item: Identifiable & Sendable>: ObservableObject {
   @Published private(set) var items: [Item] = []
   @Published private(set) var isLoading = false
   @Published private(set) var error: String?
+  /// The list goes on, but Twitch won't send the rest: said at its end.
+  @Published private(set) var cutShort = false
   private var cursor: String?
   private var hasMore = true
   private var seen: Set<AnyHashable> = []
+  /// Which refresh is under way: an answer to an earlier one is dropped.
+  private var round = 0
   // (Set once, in the nonisolated init, and only read on the main actor after.)
   nonisolated(unsafe) private let fetch: (String?) async throws -> Page<Item>
 
@@ -17,6 +21,7 @@ final class Paginator<Item: Identifiable & Sendable>: ObservableObject {
   }
 
   func refresh() async {
+    round += 1
     cursor = nil
     hasMore = true
     seen = []
@@ -29,19 +34,25 @@ final class Paginator<Item: Identifiable & Sendable>: ObservableObject {
   }
 
   func loadMore(reset: Bool) async {
-    guard !isLoading, hasMore || reset else { return }
+    // (A refresh doesn't wait for a page on its way: it was skipped then, so a language picked while
+    // the list was still loading showed the streams of the languages before.)
+    guard reset || (!isLoading && hasMore) else { return }
+    let mine = round
     isLoading = true
-    defer { isLoading = false }
+    defer { if mine == round { isLoading = false } }
     do {
       let page = try await fetch(reset ? nil : cursor)
+      guard mine == round else { return }
       let fresh = page.items.filter { seen.insert(AnyHashable($0.id)).inserted }
       if reset { items = fresh } else { items += fresh }
       cursor = page.cursor
       hasMore = page.hasNextPage && page.cursor != nil && !page.items.isEmpty
+      if cutShort != page.cutShort { cutShort = page.cutShort }
       error = nil
     } catch where error.isCancellation {
       // A refresh that was interrupted isn't an error: keep what's on screen.
     } catch {
+      guard mine == round else { return }
       self.error = error.localizedDescription
       if reset { items = [] }
     }
@@ -208,11 +219,13 @@ struct StreamTile: View {
   let stream: LiveStream
   var showCategory = true
   @Environment(\.feedColumns) private var columns
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     // UIKit's hold menu: it opens at the finger, the card staying where it is (SwiftUI's lifted
     // the card, or the whole row, out on a see-through background).
-    if columns > 1 {
+    // (A card at the largest text sizes too: beside the picture there was room for a word or two.)
+    if columns > 1 || typeSize.isAccessibilitySize {
       HoldMenuTile(cornerRadius: 10, menu: { StreamMenu.make(stream) }) {
         StreamCard(stream: stream, showChannel: true, showCategory: showCategory, holdMenu: false)
       }
@@ -377,6 +390,7 @@ struct LiveBadge: View {
     HStack(spacing: 4) {
       Circle().fill(Color.liveRed).frame(width: 7, height: 7)
       Text(viewers.map(Format.viewers) ?? "LIVE").font(.caption2.weight(.bold)).monospacedDigit()
+        .accessibilityLabel(viewers.map { "Live, \(Format.viewers($0)) watching" } ?? "Live")
     }
     .padding(.horizontal, 6)
     .padding(.vertical, 3)
@@ -407,6 +421,7 @@ struct StreamRow: View {
             HStack(spacing: 3) {
               Circle().fill(Color.liveRed).frame(width: 6, height: 6)
               Text(Format.viewers(stream.viewers)).font(.caption2.weight(.semibold)).monospacedDigit()
+                .accessibilityLabel("Live, \(Format.viewers(stream.viewers)) watching")
             }
             .foregroundColor(.white)
             .padding(.horizontal, 5).padding(.vertical, 2)
@@ -658,6 +673,52 @@ struct ErrorBanner: View {
     }
     .frame(maxWidth: .infinity)
     .padding(24)
+  }
+}
+
+/// A tap and a double tap on the same picture. Two quick taps far apart are a tap (SwiftUI takes any
+/// two for a double tap: showing the controls and going straight for a button went full screen).
+private struct TapOrDoubleTap: ViewModifier {
+  let tap: () -> Void
+  let doubleTap: () -> Void
+  /// Where and when the last two landed.
+  @State private var recent: [(place: CGPoint, time: Date)] = []
+  private static let reach: CGFloat = 60
+
+  func body(content: Content) -> some View {
+    content
+      .gesture(
+        SpatialTapGesture(count: 2, coordinateSpace: .global).onEnded { second in
+          let first = recent.first { Date().timeIntervalSince($0.time) < 0.7 }?.place ?? second.location
+          let apart = hypot(second.location.x - first.x, second.location.y - first.y)
+          if apart <= Self.reach { doubleTap() } else { tap() }
+        }
+      )
+      .onTapGesture(perform: tap)
+      .simultaneousGesture(
+        SpatialTapGesture(coordinateSpace: .global).onEnded { recent = recent.suffix(1) + [($0.location, Date())] })
+  }
+}
+
+extension View {
+  func onTap(_ tap: @escaping () -> Void, double: @escaping () -> Void) -> some View {
+    modifier(TapOrDoubleTap(tap: tap, doubleTap: double))
+  }
+}
+
+/// The end of a list Twitch only sends the start of: says so, with somewhere to go on from.
+struct ListEnd: View {
+  let message: String
+  var action: (title: String, run: () -> Void)?
+
+  var body: some View {
+    VStack(spacing: 10) {
+      Text(message).font(.footnote).multilineTextAlignment(.center).foregroundColor(.secondary)
+      if let action { Button(action.title, action: action.run).buttonStyle(.bordered) }
+    }
+    .frame(maxWidth: .infinity)
+    .padding(.horizontal, 24)
+    .padding(.vertical, 16)
   }
 }
 

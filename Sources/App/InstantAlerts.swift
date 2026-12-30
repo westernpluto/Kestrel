@@ -175,7 +175,7 @@ final class InstantAlerts: ObservableObject {
     guard let serverURL else { return false }
     let link = "kestrel://following"
     let body: [String: Any] = [
-      "topic": topic, "title": "Kestrel test", "message": "Instant alerts reach this iPhone. Tap to open Kestrel.",
+      "topic": topic, "title": "Kestrel test", "message": "Instant alerts reach this device. Tap to open Kestrel.",
       "click": link, "tags": ["white_check_mark"],
     ]
     var request = URLRequest(url: serverURL, timeoutInterval: 12)
@@ -451,7 +451,7 @@ struct InstantAlertsView: View {
         Button {
           Task {
             let sent = await alerts.sendTest()
-            testResult = sent ? "Sent: it should be on your iPhone now." : "Couldn't reach \(alerts.server)."
+            testResult = sent ? "Sent: it should be on your \(UIDevice.current.model) now." : "Couldn't reach \(alerts.server)."
           }
         } label: {
           Label("Send a test alert", systemImage: "paperplane")

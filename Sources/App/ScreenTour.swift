@@ -5,6 +5,8 @@
 // `emotes-pick-scroll` (the fourth section picked in the strip, then scrolled on). `player-controls`
 // and `player-controls-landscape` are paused, so the buttons stay up; `player-ad` is what's said while an ad's
 // waited out. Without the launch argument it does nothing. `vod` opens a recent VOD (for its seek bar).
+// `categories` and `category` (the biggest one), `search-results`, `recordings`, `multiview` (the four
+// most watched streams) and `multiview-dock` (the same, tucked away).
 
 import SwiftUI
 
@@ -13,6 +15,8 @@ enum ScreenTour {
 
   @MainActor
   static func run() async {
+    // `-KestrelLogEcho YES`: the activity log is printed too (read with `simctl launch --console-pty`).
+    if UserDefaults.standard.bool(forKey: "KestrelLogEcho") { ActivityLog.shared.echo = true }
     guard let screen = requested else { return }
     let app = AppModel.shared
     ActivityLog.shared.add("Screen tour: \(screen)")
@@ -36,7 +40,8 @@ enum ScreenTour {
       let asked = UserDefaults.standard.string(forKey: "KestrelSoakLogin")
       var channel: Channel?
       if let asked, let page = try? await TwitchAPI.shared.channelPage(login: asked), page.stream != nil { channel = page.channel }
-      if channel == nil { channel = try? await TwitchAPI.shared.topStreams(first: 1).items.first?.channel }
+      // (A few asked for: Twitch leaves some out of its answer, and one asked for can come back as none.)
+      if channel == nil { channel = try? await TwitchAPI.shared.topStreams(first: 5).items.first?.channel }
       guard let channel else { return note(screen, "no live stream to play") }
       note(screen, "playing \(channel.login)")
       app.playing = .live(channel)
@@ -59,7 +64,30 @@ enum ScreenTour {
         }
       }
     case "browse": app.tab = .browse
+    case "categories":
+      app.tab = .browse
+      try? await Task.sleep(nanoseconds: 700_000_000)
+      NotificationCenter.default.post(name: showCategories, object: nil)
+    case "category":
+      app.tab = .browse
+      guard let top = try? await TwitchAPI.shared.topCategories(after: nil).items.first else { return }
+      app.push(.category(top))
+    case "recordings":
+      app.tab = .following
+      app.push(.recordings)
+    case "multiview", "multiview-dock":
+      app.tab = .browse
+      guard let top = try? await TwitchAPI.shared.topStreams(first: 4).items, !top.isEmpty else { return }
+      if screen == "multiview" {
+        app.openMultiview(top.prefix(4).map(\.channel))
+      } else {
+        for stream in top.prefix(4) { app.addToMultiview(stream.channel) }
+      }
     case "search": app.tab = .search
+    case "search-results":
+      app.tab = .search
+      try? await Task.sleep(nanoseconds: 700_000_000)
+      NotificationCenter.default.post(name: searchFor, object: "chess")
     case "settings": app.tab = .settings
     case "channel", "player", "player-stats", "player-landscape", "player-controls", "player-controls-landscape", "player-ad", "mini", "emotes", "emotes-scroll", "emotes-scroll-back",
       "emotes-pick-scroll":
@@ -67,7 +95,7 @@ enum ScreenTour {
       if screen == "player-stats" { AppSettings.shared.showVideoStats = true }
       app.tab = .browse
       // The most watched stream right now (a sure one to be live).
-      guard let top = try? await TwitchAPI.shared.topStreams(first: 1).items.first else { return }
+      guard let top = try? await TwitchAPI.shared.topStreams(first: 5).items.first else { return note(screen, "no live stream to show") }
       if screen == "channel" {
         app.push(.channel(top.channel))
         return
@@ -182,6 +210,10 @@ enum ScreenTour {
   static let pausePlayer = Notification.Name("KestrelTourPausePlayer")
   /// Asks the player to say an ad's being waited out, for a moment (screen tour only).
   static let showAd = Notification.Name("KestrelTourShowAd")
+  /// Asks Browse to show its categories (screen tour only).
+  static let showCategories = Notification.Name("KestrelTourShowCategories")
+  /// Asks Search to look something up (screen tour only).
+  static let searchFor = Notification.Name("KestrelTourSearchFor")
   /// Asks the emote picker to pick its fourth section, as a tap in its strip would (screen tour only).
   static let pickEmoteSection = Notification.Name("KestrelTourPickEmoteSection")
 }

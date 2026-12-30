@@ -158,6 +158,25 @@ struct ChatMessage: Identifiable, Equatable {
 
   static func == (a: ChatMessage, b: ChatMessage) -> Bool { a.id == b.id && a.isDeleted == b.isDeleted }
 
+  /// The line as VoiceOver reads it: who, then what (emotes by name, a GIF as "GIF" and its title).
+  var spoken: String {
+    if kind == .notice { return text }
+    var said: String?
+    if isDeleted {
+      said = "\(displayName): message deleted"
+    } else if !text.isEmpty {
+      var scalars = Array(text.unicodeScalars)
+      for gif in gifs.sorted(by: { $0.range.lowerBound > $1.range.lowerBound })
+      where gif.range.lowerBound >= 0 && gif.range.upperBound < scalars.count {
+        scalars.insert(contentsOf: Array("GIF ".unicodeScalars), at: gif.range.lowerBound)
+      }
+      var body = String.UnicodeScalarView()
+      body.append(contentsOf: scalars)
+      said = displayName + (kind == .action ? " " : ": ") + String(body)
+    }
+    return [systemText, said].compactMap { $0 }.joined(separator: "\n")
+  }
+
   init?(irc: IRCMessage) {
     let tags = irc.tags
     switch irc.command {
@@ -335,7 +354,7 @@ struct ChatMessage: Identifiable, Equatable {
     func appendText(_ from: Int, _ to: Int) {
       guard from < to else { return }
       var s = String.UnicodeScalarView()
-      s.append(contentsOf: scalars[from..<to])
+      s.append(contentsOf: Self.withoutStrayTags(scalars[from..<to]))
       pieces.append(contentsOf: Self.splitThirdParty(String(s), thirdParty, personal))
     }
     // Twitch emotes and GIFs, in order.
@@ -363,6 +382,24 @@ struct ChatMessage: Identifiable, Equatable {
       }
     }
     return merged
+  }
+
+  /// Unicode's "tag" characters are invisible, and only mean something after a black flag (England's,
+  /// Scotland's and Wales's). Other apps put them on messages so a repeat isn't refused, and iOS
+  /// draws a boxed question mark for some of those.
+  private static func withoutStrayTags(_ scalars: ArraySlice<Unicode.Scalar>) -> [Unicode.Scalar] {
+    guard scalars.contains(where: { (0xE0000...0xE0FFF).contains($0.value) }) else { return Array(scalars) }
+    var kept: [Unicode.Scalar] = []
+    var inFlag = false
+    for scalar in scalars {
+      if (0xE0000...0xE0FFF).contains(scalar.value) {
+        if inFlag { kept.append(scalar) }
+      } else {
+        inFlag = scalar.value == 0x1F3F4
+        kept.append(scalar)
+      }
+    }
+    return kept
   }
 
   /// Third-party emotes by word. Words are cut at spaces in the bytes and looked up as they are

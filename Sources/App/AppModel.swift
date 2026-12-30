@@ -546,7 +546,11 @@ final class AppModel: ObservableObject {
     switch tab {
     case .following: apply(&followingPath)
     case .browse: apply(&browsePath)
-    case .search, .settings: apply(&searchPath)
+    case .search: apply(&searchPath)
+    case .settings:
+      // (Settings has no pages of its own here: it went onto Search's, out of sight.)
+      tab = .following
+      apply(&followingPath)
     }
   }
 }

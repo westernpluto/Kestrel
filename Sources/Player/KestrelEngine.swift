@@ -2272,6 +2272,8 @@ final class KestrelEngine: NSObject {
   private var shownFingerprint: UInt64?
   private var shownSince = Date()
   private var videoFramesAtShown = 0
+  /// Since when the layer has had nothing to show (nil: it shows something).
+  private var emptySince: Date?
   private var lastPictureRescue = Date.distantPast
   private var pictureRescues = 0
 
@@ -2290,6 +2292,7 @@ final class KestrelEngine: NSObject {
       let since = playingSince, now.timeIntervalSince(since) > 4
     else {
       shownPicture = nil
+      emptySince = nil
       return
     }
     // (Twice a second is enough to see a hold of most of a second; each look copies the picture.)
@@ -2302,6 +2305,20 @@ final class KestrelEngine: NSObject {
     let printed = decodeInLayer ? current.flatMap { self.fingerprint($0) } : nil
     let identical = current != nil && shownPicture != nil && current! === shownPicture!
     let same = identical || (current != nil && printed != nil && printed == shownFingerprint)
+    // No picture at all, though frames have been going in for seconds: the layer never drew one and
+    // never says so (its status stays "rendering", no error). Told only by a picture that stays the
+    // same, that was never seen, and a multi-view tile stayed black for as long as it was open.
+    // (Only while it's really on screen: tucked into the dock, there's no picture to have.)
+    let empty = current == nil && decodeInLayer && (displayLayer.superlayer?.delegate as? UIView)?.window != nil
+    if empty, shownPicture == nil, emptySince != nil {
+      guard let from = emptySince, now.timeIntervalSince(from) > 1.5, videoFramesQueued - videoFramesAtShown >= 30,
+        now.timeIntervalSince(lastPictureRescue) > 4
+      else { return }
+      emptySince = nil
+      moveDecodingHere("no picture came though frames did")
+      return
+    }
+    emptySince = empty ? now : nil
     if !same {
       shownPicture = current
       shownFingerprint = printed
@@ -2316,21 +2333,32 @@ final class KestrelEngine: NSObject {
     // (Told only by its pixels, it could be a picture that really is still, a "be right back"
     // screen: decoding here instead is harmless, a lower quality isn't.)
     guard identical || decodeInLayer else { return }
+    if decodeInLayer {
+      moveDecodingHere("the picture held while frames came in, keyframes only")
+      return
+    }
     lastPictureRescue = now
     shownPicture = nil
     pictureRescues += 1
-    if decodeInLayer {
-      if let channelKey { Self.layerHeldOn.insert(channelKey) }
-      setDecodeHere(true)
-      decodingHereForRescue = decodingHereByRequest
-      catchUpHere()
-      ActivityLog.shared.add("Kestrel player: the picture held while frames came in (keyframes only); decoding with VideoToolbox from here")
-    } else if autoQuality, fit.tooSlow(), fit.step < renditions.count {
+    if autoQuality, fit.tooSlow(), fit.step < renditions.count {
       applyFit()
       ActivityLog.shared.add("Kestrel player: the picture still held (decoded \(framesDecoded), shown \(framesShown), \(decodeErrors) errors); one quality lower")
     } else {
       ActivityLog.shared.add("Kestrel player: the picture still held (decoded \(framesDecoded), shown \(framesShown), \(decodeErrors) errors)")
     }
+  }
+
+  /// The layer isn't showing what it's given: decoding moves to VideoToolbox here, and this channel
+  /// is remembered (see `resumeRemembered`).
+  private func moveDecodingHere(_ why: String) {
+    lastPictureRescue = Date()
+    shownPicture = nil
+    pictureRescues += 1
+    if let channelKey { Self.layerHeldOn.insert(channelKey) }
+    setDecodeHere(true)
+    decodingHereForRescue = decodingHereByRequest
+    catchUpHere()
+    ActivityLog.shared.add("Kestrel player: \(why); decoding with VideoToolbox from here")
   }
 
   /// A picture, made tiny (16 by 16) by VideoToolbox into a buffer of our own, hashed: the same

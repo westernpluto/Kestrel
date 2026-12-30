@@ -9,12 +9,14 @@ struct BrowseView: View {
     return try await TwitchAPI.shared.topStreams(after: cursor, sort: filter.sort, languages: filter.languages)
   }
   @ObservedObject private var filter = StreamFilter.shared
-  @StateObject private var categories = Paginator<Category> { try await TwitchAPI.shared.topCategories(after: $0) }
+  @StateObject private var categories = Paginator<Category> { try await TwitchAPI.shared.topCategories(after: $0, first: 100) }
 
   var body: some View {
     TabView(selection: $mode) {
       FeedList(refresh: { [streams] in await streams.refresh() }) {
-        StreamRows(paginator: streams)
+        StreamRows(
+          paginator: streams, ending: "Twitch only sends the start of this list. Pick a category to see more.",
+          onward: ("See categories", { withAnimation(.easeInOut(duration: 0.3)) { mode = .categories } }))
       }
       .tag(Mode.live)
       FeedList(refresh: { [categories] in await categories.refresh() }) {
@@ -23,6 +25,9 @@ struct BrowseView: View {
       .tag(Mode.categories)
     }
     .tabViewStyle(.page(indexDisplayMode: .never))
+    // (A paged TabView cuts its pages off at the safe area: the feed ended in a hard edge above the
+    // tab bar and under the buttons at the top, where every other list runs on underneath them.)
+    .ignoresSafeArea(.container, edges: .vertical)
     .toolbar {
       ToolbarItem(placement: .navigationBarTrailing) {
         if mode == .live { StreamFilterMenu(filter: filter, inCategory: false) }
@@ -41,6 +46,7 @@ struct BrowseView: View {
       if streams.items.isEmpty { await streams.refresh() }
     }
     .onChange(of: filter.version) { _ in Task { await streams.refresh() } }
+    .onReceive(NotificationCenter.default.publisher(for: ScreenTour.showCategories)) { _ in mode = .categories }
     .onChange(of: mode) { newMode in
       if newMode == .categories, categories.items.isEmpty { Task { await categories.refresh() } }
     }
@@ -51,6 +57,9 @@ struct BrowseView: View {
 struct StreamRows: View {
   @ObservedObject var paginator: Paginator<LiveStream>
   var showCategory = true
+  /// Shown at the end when Twitch won't send the rest, with a way to see more.
+  var ending = "Twitch only sends the start of this list. Pick a language at the top to see others."
+  var onward: (title: String, run: () -> Void)?
 
   var body: some View {
     AdaptiveFeed(items: paginator.items, reached: { paginator.loadMoreIfNeeded(current: $0) }) { stream in
@@ -58,6 +67,8 @@ struct StreamRows: View {
     }
     if paginator.isLoading {
       ProgressView().frame(maxWidth: .infinity).padding().feedRow()
+    } else if paginator.cutShort {
+      ListEnd(message: ending, action: onward).feedRow()
     }
     if let error = paginator.error, paginator.items.isEmpty {
       ErrorBanner(message: error) { Task { await paginator.refresh() } }.feedRow()
@@ -100,6 +111,8 @@ struct CategoryRows: View {
     }
     if paginator.isLoading {
       ProgressView().frame(maxWidth: .infinity).padding().feedRow()
+    } else if paginator.cutShort {
+      ListEnd(message: "Twitch only lists its top \(paginator.items.count) categories. Search finds the others.").feedRow()
     }
     if let error = paginator.error, paginator.items.isEmpty {
       ErrorBanner(message: error) { Task { await paginator.refresh() } }.feedRow()
@@ -390,6 +403,7 @@ struct SearchView: View {
     .autocorrectionDisabled()
     .textInputAutocapitalization(.never)
     .onChange(of: model.text) { _ in model.search() }
+    .onReceive(NotificationCenter.default.publisher(for: ScreenTour.searchFor)) { note in model.text = note.object as? String ?? "" }
     .onSubmit(of: .search) { model.search(debounce: false) }
     .navigationTitle("Search")
   }
@@ -744,8 +758,6 @@ struct FollowingView: View {
   @EnvironmentObject private var favorites: FavoritesStore
   @EnvironmentObject private var app: AppModel
   @ObservedObject private var store = FollowingStore.shared
-  @ObservedObject private var recordings = RecordingStore.shared
-  @ObservedObject private var auto = AutoRecorder.shared
   @ObservedObject private var account = TwitchAccount.shared
   @State private var showLogin = false
   @State private var showOffline = true
@@ -753,7 +765,7 @@ struct FollowingView: View {
   var body: some View {
     FeedList(refresh: { [store] in await store.refresh(force: true) }) {
       if account.session == nil { signInCard.feedRow(top: 8) }
-      if !recordings.recordings.isEmpty || !auto.rules.isEmpty { recordingsRow.feedRow(top: 8, bottom: 2) }
+      RecordingsFeedRow()
       if let error = store.error {
         ErrorBanner(message: error) { Task { await store.refresh() } }.feedRow()
       }
@@ -827,34 +839,6 @@ struct FollowingView: View {
     (account.session?.login ?? "-") + "|" + favorites.channels.map(\.id).joined(separator: ",")
   }
 
-  /// Recordings of live streams (see Recordings.swift).
-  private var recordingsRow: some View {
-    Button {
-      app.push(.recordings)
-    } label: {
-      HStack(spacing: 10) {
-        Image(systemName: recordings.active.isEmpty ? "film.stack" : "record.circle.fill")
-          .font(.title3)
-          .foregroundColor(recordings.active.isEmpty ? .accentTeal : .liveRed)
-          .frame(width: 28)
-        Text("Recordings").font(.headline)
-        // (Broadcasts, as the list shows them: a recording started again, after Kestrel was closed
-        // or by hand, is another piece of the same one, not another recording.)
-        Text("\(recordings.groups.count)").font(.subheadline.weight(.semibold)).foregroundColor(.secondary)
-        if !recordings.active.isEmpty {
-          Text("· recording \(recordings.active.count)").font(.subheadline).foregroundColor(.liveRed)
-        }
-        Spacer()
-        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(.secondary)
-      }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 12)
-      .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-  }
-
   private func header(_ title: String, count: Int) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
       Text(title).font(.title3.weight(.bold))
@@ -877,6 +861,46 @@ struct FollowingView: View {
       }
       .padding(14)
       .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 12))
+    }
+    .buttonStyle(.plain)
+  }
+}
+
+/// Recordings of live streams (see Recordings.swift), at the top of Following once there are any. On
+/// its own, so only it watches the recordings store: that changes every couple of seconds while
+/// anything records, and the whole list was redrawn with it.
+private struct RecordingsFeedRow: View {
+  @EnvironmentObject private var app: AppModel
+  @ObservedObject private var recordings = RecordingStore.shared
+  @ObservedObject private var auto = AutoRecorder.shared
+
+  var body: some View {
+    if !recordings.recordings.isEmpty || !auto.rules.isEmpty { row.feedRow(top: 8, bottom: 2) }
+  }
+
+  private var row: some View {
+    Button {
+      app.push(.recordings)
+    } label: {
+      HStack(spacing: 10) {
+        Image(systemName: recordings.active.isEmpty ? "film.stack" : "record.circle.fill")
+          .font(.title3)
+          .foregroundColor(recordings.active.isEmpty ? .accentTeal : .liveRed)
+          .frame(width: 28)
+        Text("Recordings").font(.headline)
+        // (Broadcasts, as the list shows them: a recording started again, after Kestrel was closed
+        // or by hand, is another piece of the same one, not another recording.)
+        Text("\(recordings.groups.count)").font(.subheadline.weight(.semibold)).foregroundColor(.secondary)
+        if !recordings.active.isEmpty {
+          Text("· recording \(recordings.active.count)").font(.subheadline).foregroundColor(.liveRed)
+        }
+        Spacer()
+        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(.secondary)
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 12)
+      .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
   }

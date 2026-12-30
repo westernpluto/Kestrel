@@ -46,6 +46,7 @@ struct ApplePlayerSurface: UIViewRepresentable {
     {
       pip.canStartPictureInPictureAutomaticallyFromInline = true
       pip.delegate = context.coordinator
+      PictureInPictureReturn.shared.watch(pip)
       context.coordinator.pip = pip
       switch role {
       case .main: model.applePictureInPicture = pip
@@ -1417,6 +1418,9 @@ struct PlayerScreen: View {
       let video = lerp(layout.video, mini, progress)
       let pullDistance = max(240, mini.minY - layout.video.minY)
       let expandedOpacity = Double(max(0, 1 - progress * 2.2))
+      // In the mini player, the full player's own parts are still there, unseen: VoiceOver read them
+      // all out (chat, Follow, Jump to live) from under the page you were on.
+      let shrunk = progress > 0.5
 
       ZStack(alignment: .topLeading) {
         // Backdrop: fades away as the player shrinks, revealing the app.
@@ -1454,14 +1458,16 @@ struct PlayerScreen: View {
             .offset(x: info.minX, y: info.minY + progress * 140)
             .opacity(expandedOpacity)
             .allowsHitTesting(progress == 0)
+            .accessibilityHidden(shrunk)
         }
 
         if let details = layout.details {
-          StreamDetailsPanel(model: model, target: target)
+          StreamDetailsPanel(model: model, target: target, roomy: details.height >= 200 && !app.playerMinimized)
             .frame(width: details.width, height: details.height)
             .offset(x: details.minX, y: details.minY + progress * 140)
             .opacity(expandedOpacity)
             .allowsHitTesting(progress == 0)
+            .accessibilityHidden(shrunk)
         }
 
         sidePanel(layout, keyboardUp: keyboard.overlap > 0, safeBottom: layoutInsets.bottom)
@@ -1489,6 +1495,7 @@ struct PlayerScreen: View {
           .offset(x: layout.panel.minX, y: layout.panel.minY + progress * 260)
           .opacity(layout.panelVisible ? expandedOpacity : 0)
           .allowsHitTesting(layout.panelVisible && progress == 0)
+          .accessibilityHidden(shrunk || !layout.panelVisible)
           // Over the video when chat lies on top of it.
           .zIndex(layout.chatOverlay ? 1 : 0)
 
@@ -1566,6 +1573,7 @@ struct PlayerScreen: View {
         // Folded away while offline (it still shows as the mini player).
         .opacity(folded ? Double(progress) : 1)
         .allowsHitTesting(!folded || progress > 0)
+        .accessibilityHidden(shrunk || folded)
 
         if folded {
           OfflineBanner(model: model, minimize: minimize, close: close)
@@ -1576,6 +1584,7 @@ struct PlayerScreen: View {
             .offset(x: layout.video.minX, y: layout.video.minY + progress * 140)
             .opacity(expandedOpacity)
             .allowsHitTesting(progress == 0)
+            .accessibilityHidden(shrunk)
             .transition(.opacity)
         }
 
@@ -1587,6 +1596,7 @@ struct PlayerScreen: View {
           .offset(x: layout.video.minX, y: layout.video.minY)
           .opacity(expandedOpacity)
           .allowsHitTesting(progress == 0)
+          .accessibilityHidden(shrunk)
           .zIndex(3)
 
         if layout.landscape && layout.panelVisible && progress == 0 && !folded && !layout.foldAligned {
@@ -1880,6 +1890,11 @@ struct MiniPlayerOverlay: View {
       Color.black.opacity(0.001)
         .contentShape(Rectangle())
         .onTapGesture(perform: expand)
+        .accessibilityElement()
+        .accessibilityLabel(["Mini player", model.channel?.name].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityHint("Opens the player")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, expand)
         .gesture(
           // Measured on the screen, not on the mini player (which moves with the finger: measuring
           // on it made it shake).

@@ -1024,6 +1024,24 @@ func testIRC() {
   check(ChatMessage.parseGifs("x|y").isEmpty && ChatMessage.parseGifs("0-3|id|http://insecure").isEmpty, "bad gifs ignored")
 
   // Emote positions count Unicode scalars (emoji before an emote).
+  // Invisible "tag" characters (iOS drew some as a boxed question mark): gone, except in a flag.
+  func shown(_ text: String, emotes: String = "") -> [ChatFragment] {
+    ChatMessage(irc: IRCMessage.parse("@emotes=\(emotes);id=t;login=a :a!a@a PRIVMSG #c :\(text)")!)!.fragments(thirdParty: [:])
+  }
+  check(shown("hi \u{E0030}\u{E0061}\u{E0000}") == [.text("hi ")], "stray tag characters left out: \(shown("hi \u{E0030}"))")
+  let england = "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}"
+  check(shown("go \(england) \u{E0030}!") == [.text("go \(england) !")], "a flag keeps its tags")
+  check(shown("\u{E0030} Kappa", emotes: "25:2-6").count == 2, "an emote after one is still in its place")
+
+  // What VoiceOver says for a line.
+  func spoken(_ raw: String) -> String? { IRCMessage.parse(raw).flatMap { ChatMessage(irc: $0) }?.spoken }
+  check(spoken(raw) == "Some User: Kappa Keepo Kappa catJAM 😀 ok", "spoken: who and what, emotes by name")
+  check(spoken(gifRaw)?.hasPrefix("a: GIF happy dancing GIF Hello") == true, "spoken: GIFs said to be GIFs (\(spoken(gifRaw) ?? "nil"))")
+  check(spoken("@id=1;display-name=Me :me!me@me PRIVMSG #c :\u{1}ACTION waves\u{1}") == "Me waves", "spoken: /me")
+  check(spoken("@id=2;login=fan;display-name=Fan;system-msg=Fan\\ssubscribed :tmi.twitch.tv USERNOTICE #c :hello") == "Fan subscribed\nFan: hello", "spoken: a sub and its message")
+  var deleted = ChatMessage(irc: IRCMessage.parse(raw)!)!
+  deleted.isDeleted = true
+  check(deleted.spoken == "Some User: message deleted", "spoken: a deleted message keeps its text to itself")
   let emoji = IRCMessage.parse("@emotes=25:2-6;id=x :a!a@a PRIVMSG #c :😀 Kappa")!
   let emojiFragments = ChatMessage(irc: emoji)!.fragments(thirdParty: [:])
   check(emojiFragments.count == 2 && emojiFragments[1] == .emote(name: "Kappa", url: ChatMessage.twitchEmoteURL("25")!), "scalar indices \(emojiFragments)")
@@ -1139,6 +1157,37 @@ func testAPIParsing() {
   check(url.path == "/api/v2/channel/hls/someone.m3u8", "usher path")
   check(url.query!.contains("token=%7B%22a%22%3A1%7D") && url.query!.contains("fast_bread=true") && url.query!.contains("sig=abc"), "usher query \(url.query!)")
   check(url.query!.contains("multigroup_video=true") && url.query!.contains("supported_codecs=h264"), "usher enhanced params")
+}
+
+/// Answers everything with one body.
+final class CannedClient: HTTPClient, @unchecked Sendable {
+  let body: String
+  init(_ body: String) { self.body = body }
+  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+  }
+}
+
+func testRefusedPages() {
+  // Twitch refusing a list: `null` with the reason beside it, not an error status.
+  func api(_ data: String) -> TwitchAPI {
+    TwitchAPI(http: CannedClient("{\"errors\":[{\"message\":\"failed integrity check\"}],\"data\":\(data)}"), deviceID: String(repeating: "a", count: 32))
+  }
+  runAsync {
+    let more = try? await api("{\"streams\":null}").topStreams(after: "abc")
+    check(more?.cutShort == true && more?.hasNextPage == false && more?.items.isEmpty == true, "page 2 refused: said to be cut short")
+    let categories = try? await api("{\"games\":null}").topCategories(after: "abc")
+    check(categories?.cutShort == true, "categories cut short")
+    let inCategory = try? await api("{\"game\":{\"streams\":null}}").categoryStreams(id: "1", after: "abc")
+    check(inCategory?.cutShort == true, "a category's streams cut short")
+    var refused = false
+    do { _ = try await api("{\"streams\":null}").topStreams() } catch TwitchAPIError.listRefused { refused = true } catch {}
+    check(refused, "page 1 refused: an error, not an empty list")
+    let empty = try? await api("{\"streams\":{\"edges\":[],\"pageInfo\":{\"hasNextPage\":false}}}").topStreams()
+    check(empty?.items.isEmpty == true && empty?.cutShort == false, "no streams: an empty list, not a refusal")
+    let nobody = try? await api("{\"user\":null}").videos(login: "nobody")
+    check(nobody?.items.isEmpty == true && nobody?.cutShort == false, "no such channel: no videos, no error")
+  }
 }
 
 func testFullWindowAdDetection() {
@@ -2438,6 +2487,18 @@ func testMultiviewLayout() {
       for other in many[(index + 1)...] { check(!rect.intersects(other.insetBy(dx: 0.5, dy: 0.5)), "focus nine overlap \(rect) \(other)") }
     }
   }
+  // iPhone Duo folded like a book: pictures left of the fold, chat right of it, neither on it.
+  let book = CGRect(x: 640, y: 0, width: 34, height: 924)
+  let sides = MultiviewLayout.aroundFold(book, in: CGSize(width: 1314, height: 924))
+  check(sides?.pictures == CGRect(x: 0, y: 0, width: 640, height: 924) && sides?.chat == CGRect(x: 674, y: 0, width: 640, height: 924), "book: \(String(describing: sides))")
+  let stacked = MultiviewLayout.grid(count: 3, in: sides?.pictures.size ?? .zero)
+  check(stacked.count == 3 && stacked.allSatisfy { $0.width > 500 }, "three on one side, all a good size: \(stacked)")
+  // Like a laptop: pictures above, chat below.
+  let laptop = MultiviewLayout.aroundFold(CGRect(x: 0, y: 640, width: 924, height: 34), in: CGSize(width: 924, height: 1314))
+  check(laptop?.pictures.maxY == 640 && laptop?.chat.minY == 674 && laptop?.chat.maxY == 1314, "laptop: \(String(describing: laptop))")
+  // A fold that leaves one side too small, or no fold: the usual layout.
+  check(MultiviewLayout.aroundFold(CGRect(x: 100, y: 0, width: 34, height: 924), in: CGSize(width: 1314, height: 924)) == nil, "too narrow")
+  check(MultiviewLayout.aroundFold(.zero, in: CGSize(width: 1314, height: 924)) == nil, "no fold")
   // Sharpness: a small picture doesn't fetch 1080p.
   check(MultiviewLayout.heightCap(points: 110, scale: 3, heard: false) == 360, "small cap")
   check(MultiviewLayout.heightCap(points: 200, scale: 3, heard: true) == 720, "heard cap")
@@ -3575,6 +3636,7 @@ testOwnEmotes()
 testEmoteText()
 testChatReplay()
 testAPIParsing()
+testRefusedPages()
 runStressTests()
 print("\(checks) checks, \(failures) failures")
 exit(failures == 0 ? 0 : 1)

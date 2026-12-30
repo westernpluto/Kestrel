@@ -145,7 +145,7 @@ var exitCode: Int32 = 0
 Task {
   defer { done.signal() }
   var login = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
-  if login.isEmpty, let top = try? await TwitchAPI.shared.topStreams(first: 1).items.first { login = top.channel.login }
+  if login.isEmpty, let top = try? await TwitchAPI.shared.topStreams(first: 5).items.first { login = top.channel.login }
   guard let token = try? await TwitchAPI.shared.streamToken(login: login, playerType: "site", platform: "web") else { return print("no session for \(login)") }
   let masterURL = Usher.live(login: login, token: token, codecs: "h264", lowLatency: true)
   guard let masterData = await get(masterURL) else { return print("no master playlist") }
