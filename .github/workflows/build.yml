@@ -1,11 +1,12 @@
 name: Build IPA and APK
 
+# Runs only when started by hand (Actions, Run workflow). The testing build's iPhone and Apple TV apps
+# are tested, built and published from a Mac with ./publish.sh; this is for what a Mac can't make
+# (the Windows installer, and the Android app with its release key) and for full releases:
+#  - on the testing branch: builds the Android and Windows apps and puts them on "testing-latest";
+#  - with "Publish this build as a GitHub release": builds everything and publishes it. It runs no
+#    tests: run ./Tests/run.sh first.
 on:
-  push:
-    branches: ["**"]
-    # A tag like v1.2.0 builds everything and publishes it as a GitHub release.
-    tags: ["v*"]
-  pull_request:
   workflow_dispatch:
     inputs:
       release:
@@ -24,7 +25,9 @@ jobs:
   # iPhone: Xcode 27.1 or later (the newest 27.x release the runner has) and its SDK, so Kestrel
   # fills iPhone Duo's displays (built with an older SDK, iPhone Duo shows the app at a regular
   # iPhone's size with empty space around it). `xcode-27` is GitHub's own standard runner image.
+  # (Only for a release.)
   build-ios:
+    if: inputs.release == true || startsWith(github.ref, 'refs/tags/v')
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
@@ -50,12 +53,6 @@ jobs:
           xcodebuild -version
           echo "iOS SDK $(xcrun --sdk iphoneos --show-sdk-version)"
 
-      - name: Check the watch's video files with AVFoundation
-        continue-on-error: true
-        run: |
-          xcrun swiftc -swift-version 5 -parse-as-library Sources/Core/*.swift Sources/Twitch/*.swift Tests/AVCheck.swift -o /tmp/avcheck
-          /tmp/avcheck Tests/Fixtures
-
       - name: Build IPA
         run: ./build.sh
 
@@ -75,26 +72,6 @@ jobs:
         with:
           name: Kestrel-tv-ipa
           path: build-tv/Kestrel-tv.ipa
-
-  # The core tests (playlists, demuxers, the low-latency session, chat parsing, ad handling) and
-  # the stress tests (every way the captured Twitch segments can arrive, long simulated runs,
-  # damaged input for thousands of rounds). A build that fails them isn't published.
-  core-tests:
-    runs-on: xcode-27
-    steps:
-      - uses: actions/checkout@v4
-      - name: Pick Xcode 27.1
-        run: |
-          XCODE=/Applications/Xcode_27.1.app
-          [ -d "$XCODE" ] || XCODE="$(ls -d /Applications/Xcode_27.*.app 2>/dev/null | grep -viE 'beta|release_candidate|_rc' | sort -V | tail -1)"
-          [ -n "$XCODE" ] || XCODE=/Applications/Xcode.app
-          sudo xcode-select -s "$XCODE/Contents/Developer"
-      - name: Core and stress tests
-        # (bash: pipefail, so a failing run fails the step through the filter.)
-        shell: bash
-        env:
-          KESTREL_STRESS: "5000"
-        run: ./Tests/run.sh 2>&1 | grep -v -e 'warning:' -e '^ *|' -e '^ *[0-9]* |' -e '^$'
 
   # Android: an APK for any phone running Android 8 or later (install it, or share the file).
   build-android:
@@ -212,15 +189,15 @@ jobs:
             windows/Kestrel-Windows.msi
             windows/Kestrel-Windows-portable.zip
 
-  # A release (a v* tag, or Run workflow with "Publish this build as a GitHub release"): the three
+  # A release (Run workflow on a v* tag, or with "Publish this build as a GitHub release"): the three
   # builds attached to a GitHub release with notes on what changed since the last one, so they're
   # on the repository's Releases page instead of buried in a run's artifacts (which expire).
   release:
-    needs: [build-ios, build-android, core-tests, build-windows]
+    needs: [build-ios, build-android, build-windows]
     # (Without the Windows build if that one failed: the phone apps still go out.)
     if: >-
       !cancelled() && (startsWith(github.ref, 'refs/tags/v') || inputs.release == true) &&
-      needs.build-ios.result == 'success' && needs.build-android.result == 'success' && needs.core-tests.result == 'success'
+      needs.build-ios.result == 'success' && needs.build-android.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -288,16 +265,13 @@ jobs:
           files: dist/*
           make_latest: true
 
-  # Every build of the testing branch, for sideloading: the newest builds on a "testing-latest"
-  # pre-release under fixed names, with an AltStore / SideStore source beside them. Add the source
-  # once and the app updates from it:
-  #   https://github.com/<owner>/<repo>/releases/download/testing-latest/source.json
+  # On the testing branch: the Android and Windows files of the "testing-latest" pre-release. The
+  # iPhone and Apple TV files there, and the AltStore / SideStore source, come from ./publish.sh.
   testing-latest:
-    needs: [build-ios, build-android, core-tests, build-windows]
-    # (Without the Windows build if that one failed: the phone apps still go out.)
+    needs: [build-android, build-windows]
+    # (Without the Windows build if that one failed.)
     if: >-
-      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/testing' &&
-      needs.build-ios.result == 'success' && needs.build-android.result == 'success' && needs.core-tests.result == 'success'
+      !cancelled() && inputs.release != true && github.ref == 'refs/heads/testing' && needs.build-android.result == 'success'
     runs-on: ubuntu-latest
     concurrency:
       group: testing-latest
@@ -305,58 +279,16 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
 
-      - name: Files and source
+      - name: Replace the files
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="1.0.$GITHUB_RUN_NUMBER"
-          mkdir -p dist
-          cp artifacts/Kestrel-ipa/Kestrel.ipa dist/Kestrel.ipa
-          cp artifacts/Kestrel-tv-ipa/Kestrel-tv.ipa dist/Kestrel-TV.ipa
-          cp artifacts/Kestrel-apk/Kestrel.apk dist/Kestrel.apk
+          FILES=(artifacts/Kestrel-apk/Kestrel.apk)
           if [ -f artifacts/Kestrel-windows/Kestrel-Windows.msi ]; then
-            cp artifacts/Kestrel-windows/Kestrel-Windows.msi dist/Kestrel-Windows.msi
-            cp artifacts/Kestrel-windows/Kestrel-Windows-portable.zip dist/Kestrel-Windows-portable.zip
+            FILES+=(artifacts/Kestrel-windows/Kestrel-Windows.msi artifacts/Kestrel-windows/Kestrel-Windows-portable.zip)
           fi
-          git log -1 --format='%s%n%n%b' "$GITHUB_SHA" | grep -v -e '^Co-Authored-By:' -e '^Claude-Session:' > notes.txt
-          python3 .github/altstore-source.py "$VERSION" "$GITHUB_RUN_NUMBER" dist/Kestrel.ipa \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/testing-latest/Kestrel.ipa" notes.txt dist/source.json
-          {
-            echo "Build $VERSION of the testing branch (updated with every build)."
-            echo
-            echo "**AltStore / SideStore source:** \`https://github.com/$GITHUB_REPOSITORY/releases/download/testing-latest/source.json\`"
-            echo
-            echo "| File | For |"
-            echo "|---|---|"
-            echo "| \`Kestrel.ipa\` | iPhone and iPad (iOS 16+) |"
-            echo "| \`Kestrel-TV.ipa\` | Apple TV |"
-            echo "| \`Kestrel.apk\` | Android 8.0+ |"
-            if [ -f dist/Kestrel-Windows.msi ]; then
-              echo "| \`Kestrel-Windows.msi\` | Windows 10 and 11 (64-bit): run it to install |"
-              echo "| \`Kestrel-Windows-portable.zip\` | Windows without installing: unzip, run \`Kestrel.exe\` |"
-            fi
-            echo
-            echo "## This build"
-            echo
-            cat notes.txt
-          } > body.md
-
-      - name: Move the tag to this build
-        run: |
-          git tag -f testing-latest "$GITHUB_SHA"
-          git push -f origin refs/tags/testing-latest
-
-      - name: Publish
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: testing-latest
-          name: Kestrel (latest testing build)
-          body_path: body.md
-          prerelease: true
-          make_latest: false
-          overwrite_files: true
-          files: dist/*
+          gh release upload testing-latest "${FILES[@]}" --repo "$GITHUB_REPOSITORY" --clobber

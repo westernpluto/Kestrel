@@ -1,7 +1,6 @@
 name: Simulator screenshots
 
-# Kestrel's main screens on an iPhone Duo simulator, as images to look at. Runs on demand, or on
-# a push whose commit message says [screens].
+# Kestrel's main screens on an iPhone Duo simulator, as images to look at. Runs only when asked.
 on:
   workflow_dispatch:
     inputs:
@@ -9,15 +8,12 @@ on:
         description: Screens to capture (space separated; empty for all)
         type: string
         default: ""
-  push:
-    branches: ["**"]
 
 permissions:
   contents: read
 
 jobs:
   screens:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[screens]')
     runs-on: xcode-27
     timeout-minutes: 60
     steps:

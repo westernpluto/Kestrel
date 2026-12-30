@@ -3553,90 +3553,106 @@ func testFMP4Demux() {
   check(planned.map(\.mapURI) == ["https://cdn/init.mp4", "https://cdn/init.mp4"], "init segment carried: \(planned.map(\.mapURI))")
 }
 
-testFMP4Demux()
-testBroadcastLine()
-testAdMarks()
-testAnotherCopysClock()
-testPlannerAfterAds()
-testThroughAnAd(.relays)
-testThroughAnAd(.slowRelays)
-testThroughAnAd(.smallOnly)
-testThroughAnAd(.nothing)
-testRecordingThroughAnAd(.relays)
-testRecordingThroughAnAd(.smallOnly)
-testTSDemux()
-testMP4Writer()
-testProxyDuringAds()
-testTokenAddress()
-testDeviceLogin()
-testCatchUpSimulation()
-testRestrictedVOD()
-testRaids()
-testAdFreeProxy()
-testVODPlaylists()
-testVODUnmute()
-testTokenExpiry()
-testResponseTimer()
-testSegmentInfoAd()
-testVODComments()
-testStreamTags()
-testAccountRoute()
-testCommunity()
-testMasterWarm()
-testStoryboard()
-testTokenInfo()
-testDates()
-testMasterParsing()
-testFullWindowAdDetection()
-testLowLatencySession()
-testLiveCatchUp()
-testConnectionFit()
-testSteadyAutoQuality()
-testMasterClock()
-testRecordingPlaylist()
-testMutedParts()
-testMultiviewLayout()
-testRecordingJoin()
-testBetterQualityOnlyWhenSteady()
-testStreamSource()
-testGifMemory()
-testFreeSpace()
-testQuietAfterSourceChange()
-testParameterSetLists()
-testSnapshotRoute()
-testWholeSegmentSteering()
-testConnectionFitTooSlow()
-testQualityChangeNotLearned()
-testStreamArrival()
-testMediaParsing()
-testFrameGrid()
-testDecodeClock()
-testAV1Init()
-testCatchUpHoldsOneSpeed()
-testCatchUpHoversWithoutFlipping()
-testAnnexBSplitter()
-testAdSeamsOnRealSegments()
-testCutSegmentDropsPartialFrame()
-testEmoteListsAsTheyCome()
-testEmoteShapes()
-testPersonalEmotesAhead()
-testVideoChapters()
-testSegmentShare()
-testTimelineAndRender()
-testSession(lowLatency: true)
-testSession(lowLatency: false)
-testClientSideBreak()
-testSessionFallback()
-testPreroll()
-testUpstreamErrors()
-testLocalServer()
-testIRC()
-testEmoteParsers()
-testOwnEmotes()
-testEmoteText()
-testChatReplay()
-testAPIParsing()
-testRefusedPages()
-runStressTests()
+/// Every test. Most of their time goes on waiting, so Tests/run.sh runs each as its own process,
+/// several at once: a second argument picks one by number, and "count" says how many there are.
+let tests: [() -> Void] = [
+  { testFMP4Demux() },
+  { testBroadcastLine() },
+  { testAdMarks() },
+  { testAnotherCopysClock() },
+  { testPlannerAfterAds() },
+  { testThroughAnAd(.relays) },
+  { testThroughAnAd(.slowRelays) },
+  { testThroughAnAd(.smallOnly) },
+  { testThroughAnAd(.nothing) },
+  { testRecordingThroughAnAd(.relays) },
+  { testRecordingThroughAnAd(.smallOnly) },
+  { testTSDemux() },
+  { testMP4Writer() },
+  { testProxyDuringAds() },
+  { testTokenAddress() },
+  { testDeviceLogin() },
+  { testCatchUpSimulation() },
+  { testRestrictedVOD() },
+  { testRaids() },
+  { testAdFreeProxy() },
+  { testVODPlaylists() },
+  { testVODUnmute() },
+  { testTokenExpiry() },
+  { testResponseTimer() },
+  { testSegmentInfoAd() },
+  { testVODComments() },
+  { testStreamTags() },
+  { testAccountRoute() },
+  { testCommunity() },
+  { testMasterWarm() },
+  { testStoryboard() },
+  { testTokenInfo() },
+  { testDates() },
+  { testMasterParsing() },
+  { testFullWindowAdDetection() },
+  { testLowLatencySession() },
+  { testLiveCatchUp() },
+  { testConnectionFit() },
+  { testSteadyAutoQuality() },
+  { testMasterClock() },
+  { testRecordingPlaylist() },
+  { testMutedParts() },
+  { testMultiviewLayout() },
+  { testRecordingJoin() },
+  { testBetterQualityOnlyWhenSteady() },
+  { testStreamSource() },
+  { testGifMemory() },
+  { testFreeSpace() },
+  { testQuietAfterSourceChange() },
+  { testParameterSetLists() },
+  { testSnapshotRoute() },
+  { testWholeSegmentSteering() },
+  { testConnectionFitTooSlow() },
+  { testQualityChangeNotLearned() },
+  { testStreamArrival() },
+  { testMediaParsing() },
+  { testFrameGrid() },
+  { testDecodeClock() },
+  { testAV1Init() },
+  { testCatchUpHoldsOneSpeed() },
+  { testCatchUpHoversWithoutFlipping() },
+  { testAnnexBSplitter() },
+  { testAdSeamsOnRealSegments() },
+  { testCutSegmentDropsPartialFrame() },
+  { testEmoteListsAsTheyCome() },
+  { testEmoteShapes() },
+  { testPersonalEmotesAhead() },
+  { testVideoChapters() },
+  { testSegmentShare() },
+  { testTimelineAndRender() },
+  { testSession(lowLatency: true) },
+  { testSession(lowLatency: false) },
+  { testClientSideBreak() },
+  { testSessionFallback() },
+  { testPreroll() },
+  { testUpstreamErrors() },
+  { testLocalServer() },
+  { testIRC() },
+  { testEmoteParsers() },
+  { testOwnEmotes() },
+  { testEmoteText() },
+  { testChatReplay() },
+  { testAPIParsing() },
+  { testRefusedPages() },
+] + stressTests
+switch CommandLine.arguments.dropFirst(2).first {
+case "count":
+  print(tests.count)
+  exit(0)
+case let number?:
+  guard let index = Int(number), tests.indices.contains(index) else {
+    print("no test \(number)")
+    exit(2)
+  }
+  tests[index]()
+case nil:
+  for test in tests { test() }
+}
 print("\(checks) checks, \(failures) failures")
 exit(failures == 0 ? 0 : 1)

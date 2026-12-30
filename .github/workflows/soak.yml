@@ -1,11 +1,11 @@
 name: Soak
 
-# Kestrel itself playing live streams for minutes on end, checked automatically:
+# Kestrel itself playing live streams for minutes on end, checked:
 #  - simulator: the app plays a live stream on an iPhone simulator (with a trip to the background)
 #    and its activity log is checked (still running, pictures decoding, no long stalls);
 #  - live: Kestrel's stream code follows several live channels at once and checks every segment
 #    (demuxing, arrival in pieces, cuts, continuity, ad marks).
-# Runs every day, on demand, or on a push whose commit message says [soak].
+# Runs only when asked.
 on:
   workflow_dispatch:
     inputs:
@@ -18,17 +18,12 @@ on:
       faults:
         description: Faults on purpose (switch,stall; empty for none)
         default: "switch,stall"
-  schedule:
-    - cron: "17 3 * * *"
-  push:
-    branches: ["testing"]
 
 permissions:
   contents: read
 
 jobs:
   simulator:
-    if: github.event_name != 'push' || contains(github.event.head_commit.message, '[soak]')
     runs-on: xcode-27
     timeout-minutes: 60
     steps:
@@ -46,7 +41,7 @@ jobs:
         env:
           SOAK_SECONDS: ${{ inputs.seconds || '600' }}
           SOAK_LOGIN: ${{ inputs.login }}
-          SOAK_FAULTS: ${{ github.event_name == 'workflow_dispatch' && inputs.faults || 'switch,stall' }}
+          SOAK_FAULTS: ${{ inputs.faults }}
         run: .github/scripts/soak.sh
       - uses: actions/upload-artifact@v4
         if: always()
@@ -55,7 +50,6 @@ jobs:
           path: soak/
 
   live:
-    if: github.event_name != 'push' || contains(github.event.head_commit.message, '[soak]')
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -72,7 +66,6 @@ jobs:
   # Quality switches through Apple's decoder on macOS (the same live segments at two qualities,
   # back to back), each way of handing over between decoders compared.
   decoder:
-    if: github.event_name != 'push' || contains(github.event.head_commit.message, '[soak]')
     runs-on: xcode-27
     timeout-minutes: 20
     steps:

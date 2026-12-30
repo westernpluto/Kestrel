@@ -24,13 +24,14 @@ An ad-free, low-latency Twitch client for **iPhone**, **Apple TV** and **Android
 | `Kestrel-TV-<version>.ipa` | Apple TV. Sideload the same way. |
 | `Kestrel-<version>.apk` | Android 8.0+. Open it on the phone to install. See [android/README.md](android/README.md). |
 
-Builds between releases are under **Actions → Build IPA and APK → Artifacts**.
+Builds between releases are on the [latest testing build](../../releases/tag/testing-latest) page.
 
 ## Build
 
-- **GitHub Actions:** every push builds all three apps. Push a `v*` tag, or tick **Publish this build as a GitHub release** under **Run workflow**, to publish a release.
+- **Testing build:** `./publish.sh` on a Mac tests, builds and publishes the iPhone, Apple Watch and Apple TV apps (`--dry-run` to only test and build). Nothing runs on GitHub by itself.
+- **GitHub Actions:** only when started by hand, under **Actions → Build IPA and APK → Run workflow**. On `testing` it updates the Android and Windows apps; with **Publish this build as a GitHub release** ticked it builds everything and publishes a release.
 - **Locally:** `./build.sh` (iPhone) and `./build-tv.sh` (Apple TV) need macOS with Xcode 27.1+. Android: `gradle assembleRelease` in `android/`.
-- **Tests:** `./Tests/run.sh` (any host Swift toolchain).
+- **Tests:** `./Tests/run.sh` (any host Swift toolchain; on a Mac it checks the watch's video files too). `publish.sh` runs it for you.
 
 ## Notes
 

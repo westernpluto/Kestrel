@@ -1,7 +1,7 @@
 // Large tests: every way the real captured Twitch segments can arrive (split at every byte, cut
 // at every packet), long simulated timelines, and every parser fed damaged input for thousands of
 // rounds. Deterministic (seeded) so a failure repeats; KESTREL_STRESS sets how many random rounds
-// (default 3000; CI runs more).
+// (default 5000).
 
 import Foundation
 
@@ -18,7 +18,7 @@ struct SeededRandom: RandomNumberGenerator {
   }
 }
 
-let stressRounds = Int(ProcessInfo.processInfo.environment["KESTREL_STRESS"] ?? "") ?? 3000
+let stressRounds = Int(ProcessInfo.processInfo.environment["KESTREL_STRESS"] ?? "") ?? 5000
 
 private func fixture(_ name: String) -> Data? {
   let dir = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent()
@@ -198,8 +198,9 @@ func testTimelineLongRun() {
 
 /// Every parser, fed damaged copies of real input for thousands of rounds: nothing crashes, and
 /// the transport stream demuxer still doesn't care how damaged bytes are split.
-func testParsersOnDamagedInput() {
-  var random = SeededRandom(seed: 4)
+/// (In parts, each with its own share of the rounds: it's the longest one.)
+func testParsersOnDamagedInput(part: Int, of parts: Int) {
+  var random = SeededRandom(seed: 4 + UInt64(part) * 1000)
   var seeds: [Data] = []
   for name in tsFixtures + ["twitch_fmp4_init.mp4", "twitch_fmp4_segment.m4s", "usher_v2_master.m3u8"] {
     if let data = fixture(name) { seeds.append(data) }
@@ -214,7 +215,7 @@ func testParsersOnDamagedInput() {
   ]
   let base = URL(string: "https://example.com/hls/")
   var splitMismatch = 0
-  for round in 0..<stressRounds {
+  for round in 0..<((stressRounds + parts - 1) / parts) {
     let useText = round % 3 == 2
     var bytes = [UInt8](useText ? Data(textSeeds.randomElement(using: &random)!.utf8) : seeds.randomElement(using: &random)!)
     for _ in 0..<Int.random(in: 1...30, using: &random) where !bytes.isEmpty {
@@ -321,13 +322,10 @@ func testPlaylistLongRun() {
   check(badAds == 0, "playlists: ad segments marked wrong (\(badAds))")
 }
 
-func runStressTests() {
-  let started = Date()
-  testTSSplitInvariance()
-  testCutAtEveryPacket()
-  testFMP4SplitInvariance()
-  testTimelineLongRun()
-  testPlaylistLongRun()
-  testParsersOnDamagedInput()
-  print(String(format: "stress tests: %d random rounds, %.1f s", stressRounds, Date().timeIntervalSince(started)))
-}
+let stressTests: [() -> Void] = [
+  { testTSSplitInvariance() },
+  { testCutAtEveryPacket() },
+  { testFMP4SplitInvariance() },
+  { testTimelineLongRun() },
+  { testPlaylistLongRun() },
+] + (0..<8).map { part in { testParsersOnDamagedInput(part: part, of: 8) } }

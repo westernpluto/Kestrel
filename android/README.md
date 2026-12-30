@@ -32,7 +32,7 @@ Anyone can install that same APK: send it to them in any messenger or share it f
 
 ## Build
 
-GitHub Actions builds the APK next to the IPA on every push (the `build-android` job: JDK 17, Gradle 8.9, `gradle assembleRelease` in this folder).
+GitHub Actions builds the APK when its workflow is started by hand (the `build-android` job: JDK 17, Gradle 8.9, `gradle assembleRelease` in this folder).
 
 Locally: install Android Studio (or the command-line SDK with platform 34 and JDK 17), then in this folder run `gradle assembleRelease` (or open the folder in Android Studio). The APK lands in `app/build/outputs/apk/release/`.
 
