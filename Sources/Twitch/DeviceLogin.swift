@@ -33,6 +33,8 @@ enum TwitchDeviceLogin {
     var accessToken: String
     var refreshToken: String?
     var expiresIn: Int?
+
+    func expiry(now: Date = Date()) -> Date? { expiresIn.map { now.addingTimeInterval(TimeInterval($0)) } }
   }
 
   enum Poll: Equatable, Sendable {
@@ -55,6 +57,82 @@ enum TwitchDeviceLogin {
     request.setValue(Browser.userAgent, forHTTPHeaderField: "User-Agent")
     request.httpBody = Data(fields.map { "\(Usher.percentEncode($0.0))=\(Usher.percentEncode($0.1))" }.joined(separator: "&").utf8)
     return request
+  }
+
+  /// What there is to show while signing in with a code.
+  enum Step: Equatable, Sendable {
+    case enter(Code)
+    /// Couldn't get a code just now; tried again by itself.
+    case trouble(String)
+  }
+
+  /// Signs in with a code: hands each code to `show` (a new one when the last ran out) and waits
+  /// until it's approved. nil when cancelled; throws when Twitch turns the sign-in down.
+  static func signIn(http: HTTPClient, show: @escaping @Sendable (Step) async -> Void) async throws -> TwitchAuth.Session? {
+    while !Task.isCancelled {
+      let code: Code
+      do {
+        code = try await start(http: http)
+      } catch {
+        if Task.isCancelled { return nil }
+        await show(.trouble(error.localizedDescription))
+        try? await Task.sleep(nanoseconds: 5_000_000_000)
+        continue
+      }
+      await show(.enter(code))
+      var interval = code.interval
+      waiting: while !Task.isCancelled {
+        try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+        if Task.isCancelled { return nil }
+        switch await poll(code, http: http) {
+        case .pending: if Date() > code.expiresAt { break waiting }
+        case .slowDown: interval += 5
+        case .expired: break waiting
+        case .refused(let reason): throw Failure(errorDescription: "Twitch said: \(reason)")
+        case .done(let grant):
+          let who = try await TwitchAuth.validate(token: grant.accessToken, http: http, clientID: clientID)
+          return TwitchAuth.Session(
+            token: grant.accessToken, login: who.login, userID: who.userID, deviceID: nil, clientID: clientID,
+            refreshToken: grant.refreshToken, expiresAt: grant.expiry())
+        }
+      }
+    }
+    return nil
+  }
+
+  enum Renewal: Equatable, Sendable {
+    case renewed(TwitchAuth.Session)
+    /// Twitch no longer takes the sign-in.
+    case over
+    /// No answer (offline, say): nothing is known, so nothing changes.
+    case unknown
+  }
+
+  /// A new token for a sign-in made with a code.
+  static func renew(_ session: TwitchAuth.Session, http: HTTPClient) async -> Renewal {
+    guard let refreshToken = session.refreshToken else { return .over }
+    do {
+      guard let grant = try await refresh(refreshToken, clientID: session.clientID ?? clientID, http: http) else { return .over }
+      var renewed = session
+      renewed.token = grant.accessToken
+      renewed.refreshToken = grant.refreshToken ?? refreshToken
+      renewed.expiresAt = grant.expiry()
+      return .renewed(renewed)
+    } catch {
+      return .unknown
+    }
+  }
+
+  /// At launch: the saved sign-in as it is while Twitch takes it, a new token when it doesn't.
+  static func checked(_ session: TwitchAuth.Session, http: HTTPClient) async -> Renewal {
+    do {
+      _ = try await TwitchAuth.validate(token: session.token, http: http, clientID: session.clientID ?? TwitchAPI.webClientID)
+      return .renewed(session)
+    } catch is TwitchAuth.ValidationError {
+      return await renew(session, http: http)
+    } catch {
+      return .unknown  // offline: not a reason to sign out
+    }
   }
 
   private static func json(_ data: Data) -> JSONValue { JSONValue(try? JSONSerialization.jsonObject(with: data)) }

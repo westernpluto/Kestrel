@@ -798,8 +798,10 @@ final class TwitchAPI: PlaybackTokenProvider, @unchecked Sendable {
     func send(_ body: [String: Any]) async throws -> JSONValue {
       var request = try request(body: body)
       for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-      request.setValue("https://www.twitch.tv", forHTTPHeaderField: "Origin")
-      request.setValue("https://www.twitch.tv/", forHTTPHeaderField: "Referer")
+      if !headers.isEmpty {
+        request.setValue("https://www.twitch.tv", forHTTPHeaderField: "Origin")
+        request.setValue("https://www.twitch.tv/", forHTTPHeaderField: "Referer")
+      }
       return try await perform(request)
     }
     let data: JSONValue

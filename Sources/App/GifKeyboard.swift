@@ -248,6 +248,9 @@ final class GifKeyboardModel: ObservableObject {
         ActivityLog.shared.add(
           "GIF not sent: \(result.error ?? "no error, no message") (wait \(result.secondsUntilCanSend) s) for \"\(gif.title)\" (\(gif.details)); Twitch said: \(result.raw)")
         switch result.error {
+        case "ERROR", "IntegrityCheckFailed" where TwitchAuth.shared.session?.clientID != nil:
+          // Not about this GIF: it wants the website's proof, which signing in with a code has none of.
+          notice = "Twitch only takes GIFs from people signed in through its website."
         case "TEMPORARILY_UNAVAILABLE": notice = "GIFs are unavailable right now. Try again later."
         case .some(let error):
           // Twitch gives no reason; this one isn't offered here again.
@@ -303,11 +306,11 @@ struct GifKeyboard: View {
   private let columns = [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)]
 
   var body: some View {
-    VStack(spacing: 6) {
+    VStack(spacing: Space.small) {
       switch model.availability {
       case .available:
         HStack(spacing: 8) {
-          HStack(spacing: 6) {
+          HStack(spacing: Space.small) {
             Image(systemName: "magnifyingglass").foregroundColor(.secondary)
             TextField("Search GIPHY", text: $model.query)
               .textInputAutocapitalization(.never)
@@ -315,15 +318,14 @@ struct GifKeyboard: View {
               .submitLabel(.search)
               .onSubmit { model.search() }
           }
-          .padding(.horizontal, 10).padding(.vertical, 7)
-          .background(Color.white.opacity(0.08), in: Capsule())
+          .padding(.horizontal, Space.edge).frame(height: 36)
+          .background(Color.field, in: Capsule())
           if model.waitSeconds > 0 {
             Text("\(model.waitSeconds)s").font(.caption.monospacedDigit().weight(.semibold)).foregroundColor(.secondary)
               .accessibilityLabel("Next GIF in \(model.waitSeconds) seconds")
           }
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 6)
+        .padding(.horizontal, Space.edge)
         .onChange(of: model.query) { _ in model.search(debounce: true) }
         if let notice = model.notice {
           Text(notice).font(.caption).foregroundColor(.secondary).multilineTextAlignment(.center).padding(.horizontal, 12)
@@ -336,13 +338,13 @@ struct GifKeyboard: View {
             LazyVGrid(columns: columns, spacing: 4) {
               ForEach(model.sentHere) { gif in cell(gif, loadsMore: false) }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, Space.edge)
             sectionTitle("Trending")
           }
           LazyVGrid(columns: columns, spacing: 4) {
             ForEach(model.gifs) { gif in cell(gif, loadsMore: true) }
           }
-          .padding(.horizontal, 8)
+          .padding(.horizontal, Space.edge)
           if model.loading { ProgressView().padding(8) }
           Text("Powered by GIPHY · GIFs must follow Twitch's Community Guidelines")
             .font(.caption2).foregroundColor(.secondary).padding(.vertical, 8)
@@ -369,7 +371,7 @@ struct GifKeyboard: View {
         .frame(maxWidth: .infinity)
         .frame(height: 86)
         .background(Color.white.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
         .contentShape(Rectangle())
     }
     .buttonStyle(PressableStyle(scale: 0.92))
@@ -382,7 +384,7 @@ struct GifKeyboard: View {
   private func sectionTitle(_ text: String) -> some View {
     Text(text).font(.caption.weight(.semibold)).foregroundColor(.secondary)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.horizontal, 12).padding(.top, 6)
+      .padding(.horizontal, Space.edge).padding(.top, Space.tight)
   }
 
   private func message(_ text: String) -> some View {

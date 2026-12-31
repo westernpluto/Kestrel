@@ -61,18 +61,10 @@ final class WatchStore: ObservableObject {
   func launch() async {
     if let current = session {
       let http = URLSessionHTTPClient(timeout: 10)
-      let clientID = current.clientID ?? TwitchAPI.webClientID
-      if (try? await TwitchAuth.validate(token: current.token, http: http, clientID: clientID)) == nil {
-        if let refresh = current.refreshToken,
-          let grant = try? await TwitchDeviceLogin.refresh(refresh, clientID: current.clientID ?? TwitchDeviceLogin.clientID, http: http)
-        {
-          var renewed = current
-          renewed.token = grant.accessToken
-          renewed.refreshToken = grant.refreshToken ?? refresh
-          save(renewed)
-        } else {
-          signOut()
-        }
+      switch await TwitchDeviceLogin.checked(current, http: http) {
+      case .renewed(let renewed): if renewed != current { save(renewed) }
+      case .over: signOut()
+      case .unknown: break
       }
     }
     await refresh()

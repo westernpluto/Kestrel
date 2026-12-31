@@ -66,7 +66,57 @@ final class TwitchAccount: ObservableObject {
     if let data = SecretStore.get("twitch"), let saved = try? JSONDecoder().decode(TwitchAuth.Session.self, from: data) {
       session = saved
       TwitchAuth.shared.update(saved)
-      Task { await refreshTurbo() }
+      Task {
+        await renewIfNeeded()
+        await refreshTurbo()
+      }
+      keepRenewed()
+    }
+  }
+
+  // MARK: Signing in with a code
+
+  /// Signed in with a code (see TwitchDeviceLogin).
+  func signIn(_ session: TwitchAuth.Session) async {
+    save(session)
+    keepRenewed()
+    ActivityLog.shared.add("Signed in to Twitch as \(session.login) with a code")
+    await refreshTurbo()
+  }
+
+  private func save(_ session: TwitchAuth.Session) {
+    SecretStore.set(try? JSONEncoder().encode(session), for: "twitch")
+    TwitchAuth.shared.update(session)
+    self.session = session
+  }
+
+  private var renewing: Task<Void, Never>?
+
+  /// These tokens run out after a few hours (the website's don't): a new one before then, for as
+  /// long as Kestrel is open. (Checked each minute rather than slept through: a Mac sleeps too.)
+  private func keepRenewed() {
+    renewing?.cancel()
+    guard session?.refreshToken != nil else { return }
+    renewing = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(nanoseconds: 60_000_000_000)
+        guard !Task.isCancelled else { return }
+        await self?.renewIfNeeded()
+      }
+    }
+  }
+
+  private func renewIfNeeded() async {
+    guard let session, session.refreshToken != nil, (session.expiresAt ?? .distantPast).timeIntervalSinceNow < 600 else { return }
+    let answer = await TwitchDeviceLogin.renew(session, http: URLSessionHTTPClient(timeout: 10))
+    // (Signed out, or in as someone else, while Twitch was answering.)
+    guard self.session == session else { return }
+    switch answer {
+    case .renewed(let renewed): save(renewed)
+    case .unknown: break
+    case .over:
+      ActivityLog.shared.add("Twitch no longer accepts the saved sign-in")
+      signOut()
     }
   }
 
@@ -74,9 +124,8 @@ final class TwitchAccount: ObservableObject {
     let token = rawToken.trimmingCharacters(in: CharacterSet(charactersIn: " \n\t\"'")).replacingOccurrences(of: "OAuth ", with: "")
     let (login, userID) = try await TwitchAuth.validate(token: token, http: URLSessionHTTPClient(timeout: 10))
     let session = TwitchAuth.Session(token: token, login: login, userID: userID, deviceID: deviceID)
-    SecretStore.set(try? JSONEncoder().encode(session), for: "twitch")
-    TwitchAuth.shared.update(session)
-    self.session = session
+    save(session)
+    renewing?.cancel()
     ActivityLog.shared.add("Signed in to Twitch as \(login)")
     await refreshTurbo()
   }
@@ -86,6 +135,7 @@ final class TwitchAccount: ObservableObject {
   }
 
   func signOut() {
+    renewing?.cancel()
     SecretStore.set(nil, for: "twitch")
     TwitchAuth.shared.update(nil)
     session = nil
@@ -101,38 +151,36 @@ final class TwitchAccount: ObservableObject {
 
 // MARK: - Sign-in screen
 
-/// twitch.tv's own login page; once it sets the `auth-token` cookie, Kestrel takes it.
 struct TwitchLoginView: View {
+  enum Way: String, CaseIterable, Identifiable {
+    /// twitch.tv's own login page; once it sets the `auth-token` cookie, Kestrel takes it.
+    case page = "Twitch's login page"
+    /// A code approved in a browser where you're signed in already.
+    case code = "Use a code"
+    case token = "Paste a token"
+    var id: String { rawValue }
+
+    /// Not Twitch's page on a Mac: inside an app there, it says of every username that it doesn't
+    /// exist. A Mac has a browser that Twitch does take a sign-in from.
+    static var offered: [Way] { Mac.running ? [.code, .token] : allCases }
+  }
+
   @Environment(\.dismiss) private var dismiss
   @ObservedObject private var account = TwitchAccount.shared
+  @State private var way = Way.offered[0]
   @State private var error: String? = nil
   @State private var working = false
-  @State private var pasting = false
   @State private var pasted = ""
 
   var body: some View {
     NavigationStack {
       VStack(spacing: 0) {
         if let error {
-          Text(error).font(.footnote).foregroundColor(.orange).padding(10).frame(maxWidth: .infinity, alignment: .leading)
+          Text(error).font(.footnote).foregroundColor(.orange).padding(.horizontal, Space.gap).padding(.vertical, Space.small)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        if pasting {
-          Form {
-            Section {
-              SecureField("auth-token", text: $pasted)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .font(.body.monospaced())
-              Button("Paste from clipboard") { pasted = UIPasteboard.general.string ?? "" }
-            } footer: {
-              Text("On a computer: sign in on twitch.tv, open the browser's developer tools, and copy the value of the auth-token cookie (Application → Cookies). It gives full access to your account, so only paste it here.")
-            }
-            Section {
-              Button(working ? "Checking…" : "Sign in") { Task { await submit(pasted, deviceID: nil) } }
-                .disabled(pasted.isEmpty || working)
-            }
-          }
-        } else {
+        switch way {
+        case .page:
           TwitchLoginWebView { token, deviceID in
             Task { await submit(token, deviceID: deviceID) }
           }
@@ -141,15 +189,40 @@ struct TwitchLoginView: View {
               ProgressView("Signing in…").padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             }
           }
+        case .code: TwitchCodeView { dismiss() }
+        case .token: tokenForm
         }
       }
-      .navigationTitle("Sign in to Twitch")
+      .navigationTitle("Sign in")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
         ToolbarItem(placement: .primaryAction) {
-          Button(pasting ? "Use login page" : "Paste token") { pasting.toggle() }
+          Menu("Other ways") {
+            Picker("Sign in with", selection: $way) {
+              ForEach(Way.offered) { Text($0.rawValue).tag($0) }
+            }
+          }
         }
+      }
+      .onChange(of: way) { _ in error = nil }
+    }
+  }
+
+  private var tokenForm: some View {
+    Form {
+      Section {
+        SecureField("auth-token", text: $pasted)
+          .textInputAutocapitalization(.never)
+          .autocorrectionDisabled()
+          .font(.body.monospaced())
+        Button("Paste from clipboard") { pasted = UIPasteboard.general.string ?? "" }
+      } footer: {
+        Text("On a computer: sign in on twitch.tv, open the browser's developer tools, and copy the value of the auth-token cookie (Application → Cookies). It gives full access to your account, so only paste it here.")
+      }
+      Section {
+        Button(working ? "Checking…" : "Sign in") { Task { await submit(pasted, deviceID: nil) } }
+          .disabled(pasted.isEmpty || working)
       }
     }
   }
@@ -164,6 +237,92 @@ struct TwitchLoginView: View {
       dismiss()
     } catch {
       self.error = error.localizedDescription
+    }
+  }
+}
+
+/// Signing in with a code: Twitch opens in the browser, where the code's given to it, and Kestrel signs
+/// in by itself once it's approved there.
+private struct TwitchCodeView: View {
+  var done: () -> Void
+  @Environment(\.openURL) private var openURL
+  @State private var code: TwitchDeviceLogin.Code?
+  @State private var trouble: String?
+  @State private var turnedDown = false
+  @State private var opened = false
+  @State private var attempt = 0
+
+  var body: some View {
+    VStack(spacing: 24) {
+      VStack(spacing: 8) {
+        Text("Approve it in your browser").font(.title2.weight(.bold))
+        Text("Sign in there if Twitch asks you to, and give it this code. Kestrel then signs in by itself.")
+          .font(.subheadline).foregroundColor(.secondary)
+      }
+      .multilineTextAlignment(.center)
+      Group {
+        if let code {
+          Text(code.userCode).font(.system(size: 34, weight: .bold, design: .monospaced)).tracking(4).textSelection(.enabled)
+            .minimumScaleFactor(0.5).lineLimit(1)
+        } else {
+          ProgressView()
+        }
+      }
+      .frame(maxWidth: .infinity, minHeight: 72)
+      .background(Color.chip, in: RoundedRectangle(cornerRadius: 12))
+      VStack(spacing: 12) {
+        if turnedDown {
+          Button { attempt += 1 } label: { Text("Get a new code").frame(maxWidth: .infinity) }
+            .buttonStyle(.borderedProminent)
+        } else {
+          Button {
+            guard let code, let url = URL(string: code.verificationURI) else { return }
+            // (Signed out of Twitch in the browser, its page asks for the code instead of taking it from the link.)
+            UIPasteboard.general.string = code.userCode
+            openURL(url)
+            opened = true
+          } label: {
+            Text(opened ? "Open Twitch again" : "Open Twitch").fontWeight(.semibold).frame(maxWidth: .infinity)
+          }
+          .buttonStyle(.borderedProminent).disabled(code == nil)
+        }
+        // (The place is kept, so nothing moves when it's opened.)
+        HStack(spacing: 8) {
+          if let trouble {
+            Text(trouble).foregroundColor(.orange)
+          } else if opened {
+            ProgressView().controlSize(.small)
+            Text("The code's copied, ready to paste. Waiting for Twitch…").foregroundColor(.secondary)
+          } else {
+            Text("Or enter the code at twitch.tv/activate on any device.").foregroundColor(.secondary)
+          }
+        }
+        .font(.footnote).multilineTextAlignment(.center).frame(minHeight: 20)
+      }
+      .controlSize(.large)
+    }
+    .frame(maxWidth: 360)
+    .padding(24)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .task(id: attempt) { await run() }
+  }
+
+  private func run() async {
+    (code, trouble, turnedDown, opened) = (nil, nil, false, false)
+    do {
+      let session = try await TwitchDeviceLogin.signIn(http: URLSessionHTTPClient(timeout: 15)) { step in
+        await MainActor.run {
+          switch step {
+          case .enter(let fresh): (code, trouble, opened) = (fresh, nil, false)
+          case .trouble(let message): trouble = message
+          }
+        }
+      }
+      guard let session else { return }
+      await TwitchAccount.shared.signIn(session)
+      done()
+    } catch {
+      (code, trouble, turnedDown) = (nil, error.localizedDescription, true)
     }
   }
 }

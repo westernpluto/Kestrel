@@ -2901,6 +2901,69 @@ func testCatchUpSimulation() {
     "lone stall: \(loneFresh) \(loneLater) \(loneGone)")
 }
 
+/// Answers each address with its next canned answer (the last one repeats); nil: no connection.
+final class ScriptedClient: HTTPClient, @unchecked Sendable {
+  private let lock = NSLock()
+  private var answers: [String: [(Int, String)?]]
+  private(set) var asked: [String] = []
+  init(_ answers: [String: [(Int, String)?]]) { self.answers = answers }
+  func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    let path = request.url!.path
+    let answer: (Int, String)? = lock.withLock {
+      asked.append(path)
+      guard let list = answers[path], let first = list.first else { return nil }
+      if list.count > 1 { answers[path]!.removeFirst() }
+      return first
+    }
+    guard let answer else { throw URLError(.notConnectedToInternet) }
+    return (Data(answer.1.utf8), HTTPURLResponse(url: request.url!, statusCode: answer.0, httpVersion: nil, headerFields: nil)!)
+  }
+}
+
+func testCodeSignIn() {
+  let tv = TwitchDeviceLogin.clientID
+  let code = #"{"device_code":"d","expires_in":1800,"interval":1,"user_code":"ABCDEFGH","verification_uri":"https://www.twitch.tv/activate?device-code=ABCDEFGH"}"#
+  let who = (200, #"{"client_id":"\#(tv)","login":"viewer","user_id":"7"}"#)
+  let granted = (200, #"{"access_token":"new","refresh_token":"r2","expires_in":14000}"#)
+  let saved = TwitchAuth.Session(token: "old", login: "viewer", userID: "7", deviceID: nil, clientID: tv, refreshToken: "r1")
+  final class Codes: @unchecked Sendable { var shown: [TwitchDeviceLogin.Step] = [] }
+  let done = DispatchSemaphore(value: 0)
+  Task {
+    let codes = Codes()
+    let twitch = ScriptedClient([
+      "/oauth2/device": [(200, code)], "/oauth2/validate": [who],
+      "/oauth2/token": [(400, #"{"message":"authorization_pending"}"#), granted],
+    ])
+    let session = try? await TwitchDeviceLogin.signIn(http: twitch) { codes.shown.append($0) }
+    check(session?.token == "new" && session?.login == "viewer" && session?.clientID == tv && session?.refreshToken == "r2", "code sign-in: \(String(describing: session))")
+    check((session?.expiresAt?.timeIntervalSinceNow ?? 0) > 13_900, "knows when the token runs out")
+    check(codes.shown.count == 1, "one code shown: \(codes.shown)")
+
+    let denied = ScriptedClient(["/oauth2/device": [(200, code)], "/oauth2/token": [(400, #"{"message":"access_denied"}"#)]])
+    do {
+      _ = try await TwitchDeviceLogin.signIn(http: denied) { _ in }
+      check(false, "a turned-down sign-in says so")
+    } catch { check(error.localizedDescription.contains("access_denied"), "turned down: \(error.localizedDescription)") }
+
+    let good = await TwitchDeviceLogin.checked(saved, http: ScriptedClient(["/oauth2/validate": [who]]))
+    check(good == .renewed(saved), "still good: \(good)")
+    let refused = (401, #"{"message":"invalid access token"}"#)
+    let ranOut = await TwitchDeviceLogin.checked(saved, http: ScriptedClient(["/oauth2/validate": [refused], "/oauth2/token": [granted]]))
+    if case .renewed(let new) = ranOut { check(new.token == "new" && new.refreshToken == "r2" && new.login == "viewer", "renewed \(new)") } else { check(false, "ran out: \(ranOut)") }
+    let over = await TwitchDeviceLogin.checked(saved, http: ScriptedClient(["/oauth2/validate": [refused], "/oauth2/token": [(400, #"{"message":"Invalid refresh token"}"#)]]))
+    check(over == .over, "over: \(over)")
+    // No connection, or Twitch in trouble: still signed in.
+    let offline = await TwitchDeviceLogin.checked(saved, http: ScriptedClient([:]))
+    check(offline == .unknown, "offline: \(offline)")
+    let down = await TwitchDeviceLogin.checked(saved, http: ScriptedClient(["/oauth2/validate": [(503, "")]]))
+    check(down == .unknown, "Twitch down: \(down)")
+    let half = await TwitchDeviceLogin.renew(saved, http: ScriptedClient(["/oauth2/token": [(500, "")]]))
+    check(half == .unknown, "renewal unanswered: \(half)")
+    done.signal()
+  }
+  check(done.wait(timeout: .now() + 30) == .success, "code sign-in tests finished")
+}
+
 func testDeviceLogin() {
   let started = Date(timeIntervalSince1970: 1000)
   let code = TwitchDeviceLogin.parseCode(
@@ -3656,6 +3719,7 @@ let tests: [() -> Void] = [
   { testProxyDuringAds() },
   { testTokenAddress() },
   { testDeviceLogin() },
+  { testCodeSignIn() },
   { testCatchUpSimulation() },
   { testRestrictedVOD() },
   { testRaids() },

@@ -21,11 +21,13 @@ final class TwitchIntegrity: NSObject {
     case notSignedIn
     case timedOut
     case refused(String)
+    case signedInWithCode
     var errorDescription: String? {
       switch self {
       case .notSignedIn: return "Not signed in"
       case .timedOut: return "twitch.tv didn't hand out a token in time"
       case .refused(let reason): return "twitch.tv refused (\(reason))"
+      case .signedInWithCode: return "Twitch only takes this from its own website"
       }
     }
   }
@@ -40,6 +42,11 @@ final class TwitchIntegrity: NSObject {
   /// Headers that make a GQL request look like it came from twitch.tv itself.
   func headers(refresh: Bool = false) async throws -> [String: String] {
     guard let session = TwitchAuth.shared.session else { throw Failure.notSignedIn }
+    // Signed in with a code: the token isn't the website's, so the website has no proof for it.
+    if session.clientID != nil {
+      if refresh { throw Failure.signedInWithCode }
+      return [:]
+    }
     if !refresh, let grant, grant.userID == session.userID, grant.expires > Date() { return grant.headers }
     if refresh { grant = nil }
     return try await withCheckedThrowingContinuation { continuation in

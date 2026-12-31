@@ -22,6 +22,8 @@ final class TwitchAuth: @unchecked Sendable {
     var clientID: String? = nil
     /// For a new token when this one runs out (signing in with a code).
     var refreshToken: String? = nil
+    /// When this token runs out (nil: not known).
+    var expiresAt: Date? = nil
   }
 
   private let lock = NSLock()
@@ -59,6 +61,7 @@ final class TwitchAuth: @unchecked Sendable {
     request.setValue("OAuth \(token)", forHTTPHeaderField: "Authorization")
     request.timeoutInterval = 10
     let (data, response) = try await http.data(for: request)
+    if response.statusCode >= 500 { throw TwitchAPIError.http(response.statusCode) }
     guard response.statusCode == 200,
       let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
       let login = object["login"] as? String, let userID = object["user_id"] as? String

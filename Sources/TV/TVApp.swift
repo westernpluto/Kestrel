@@ -97,21 +97,14 @@ final class TVStore: ObservableObject {
     _ = try? StreamProxy.shared.ensureRunning()
     guard let current = session else { return }
     let http = URLSessionHTTPClient(timeout: 10)
-    if (try? await TwitchAuth.validate(token: current.token, http: http, clientID: current.clientID ?? TwitchAPI.webClientID)) != nil {
+    switch await TwitchDeviceLogin.checked(current, http: http) {
+    case .renewed(let renewed):
+      if renewed != current { save(renewed) }
       if tab == .live { tab = .following }
-      return
-    }
-    if let refresh = current.refreshToken,
-      let grant = try? await TwitchDeviceLogin.refresh(refresh, clientID: current.clientID ?? TwitchDeviceLogin.clientID, http: http)
-    {
-      var renewed = current
-      renewed.token = grant.accessToken
-      renewed.refreshToken = grant.refreshToken ?? refresh
-      save(renewed)
-      if tab == .live { tab = .following }
-    } else {
+    case .over:
       ActivityLog.shared.add("Twitch no longer accepts the saved sign-in: signed out")
       signOut()
+    case .unknown: break
     }
   }
 
