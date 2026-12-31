@@ -155,7 +155,7 @@ struct SettingsView: View {
     } header: {
       Text("When you leave the app")
     } footer: {
-      Text((Mac.running ? "" : "With the phone locked, only the sound comes in, which saves data. ") + "Without its buttons, a stream comes back from Picture in Picture with no moment of black.")
+      Text((Mac.running ? "" : "With the \(Mac.deviceName) locked, only the sound comes in, which saves data. ") + "Without its buttons, a stream comes back from Picture in Picture with no moment of black.")
     }
   }
 

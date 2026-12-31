@@ -20,12 +20,14 @@ final class Paginator<Item: Identifiable & Sendable>: ObservableObject {
     self.fetch = fetch
   }
 
-  func refresh() async {
+  /// - Parameter other: something else is asked for now (a filter): what's there goes if it doesn't come.
+  func refresh(other: Bool = false) async {
     round += 1
     cursor = nil
     hasMore = true
     seen = []
     await loadMore(reset: true)
+    if other, error != nil { items = [] }
   }
 
   func loadMoreIfNeeded(current item: Item) {
@@ -53,13 +55,31 @@ final class Paginator<Item: Identifiable & Sendable>: ObservableObject {
       // A refresh that was interrupted isn't an error: keep what's on screen.
     } catch {
       guard mine == round else { return }
-      self.error = error.localizedDescription
-      if reset { items = [] }
+      self.error = error.plain
+      // (What was there stays: pulling to refresh with no connection used to empty the list. More of it can
+      // still be asked for once there is one.)
+      if reset {
+        seen = Set(items.map { AnyHashable($0.id) })
+        hasMore = false
+      }
     }
   }
 }
 
 extension Error {
+  /// What went wrong, in words to show. (iOS's own can come out as "The operation couldn't be completed.
+  /// (NSURLErrorDomain error -1009.)".)
+  var plain: String {
+    guard (self as NSError).domain == NSURLErrorDomain else { return localizedDescription }
+    switch URLError.Code(rawValue: (self as NSError).code) {
+    case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff, .callIsActive: return "There's no internet connection."
+    case .timedOut: return "Twitch took too long to answer."
+    case .networkConnectionLost: return "The connection was lost."
+    case .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed: return "Couldn't reach Twitch."
+    default: return localizedDescription
+    }
+  }
+
   /// A request cancelled because the screen asking for it went away (not worth showing).
   var isCancellation: Bool {
     if self is CancellationError { return true }
@@ -107,7 +127,7 @@ struct FeedList<Content: View>: View {
   @ViewBuilder var content: () -> Content
   @State private var width: CGFloat = 0
   @State private var foldGap: CGFloat = 0
-  @State private var margins = PageMargins()
+  @State private var margins = PageMarginProbe.latest
   @Environment(\.outerMargins) private var outer
 
   var body: some View {
@@ -359,20 +379,17 @@ final class HoldMenuHostView: UIView, UIContextMenuInteractionDelegate {
 
   required init?(coder: NSCoder) { fatalError() }
 
-  /// What the content came to at the width it was last measured for.
-  private var measured = CGSize.zero
-
+  /// How tall the content comes to at this width.
   func fit(width: CGFloat) -> CGSize {
-    measured = CGSize(width: width, height: host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height.rounded(.up))
-    return measured
+    CGSize(width: width, height: host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height.rounded(.up))
   }
 
   /// At the top, as tall as it is. (Filling this view, it was centred in it: measured a hair narrower than it
   /// was then shown, a title took a line less, and the whole tile sat lower than its neighbours.)
+  /// (Measured each time: the text size can change with the width as it was. SwiftUI remembers its answer.)
   override func layoutSubviews() {
     super.layoutSubviews()
-    if abs(measured.width - bounds.width) > 0.01 { _ = fit(width: bounds.width) }
-    host.view.frame = CGRect(x: 0, y: 0, width: bounds.width, height: measured.height)
+    host.view.frame = CGRect(origin: .zero, size: fit(width: bounds.width))
   }
 
   /// Where the finger is: the menu opens from there, with nothing lifted out (the whole card used
@@ -589,24 +606,35 @@ struct ScrolledTitle: ViewModifier {
   let title: String
   let shown: Bool
   @Environment(\.horizontalSizeClass) private var sizeClass
+  @State private var margins = PageMarginProbe.latest
 
   func body(content: Content) -> some View {
     // (On an iPad and a Mac the sections have the middle of the bar, and a title went in a second bar under
-    // it: an empty band over the page's own heading.)
-    if #available(iOS 18, *), Self.sectionsOnTop(sizeClass) {
-      content.untitled(title)
+    // it. On iPhone Duo the buttons are down the side, and the bar was there for the title alone. Either
+    // way: an empty band over the page's own heading. One page whichever it is: as two, a window made
+    // narrower started it again from the top.)
+    if #available(iOS 18, *) {
+      let bare = Self.sectionsOnTop(sizeClass) || margins.buttonsAtSide
+      content
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(removing: bare ? .title : nil)
+        .toolbar { if !bare { heading } }
+        .background(PageMarginProbe(margins: $margins).ignoresSafeArea())
     } else {
       content
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-          ToolbarItem(placement: .principal) {
-            Text(title).font(.headline).lineLimit(1)
-              .opacity(shown ? 1 : 0)
-              .animation(Motion.fade, value: shown)
-              .accessibilityHidden(!shown)
-          }
-        }
+        .toolbar { heading }
+    }
+  }
+
+  private var heading: some ToolbarContent {
+    ToolbarItem(placement: .principal) {
+      Text(title).font(.headline).lineLimit(1)
+        .opacity(shown ? 1 : 0)
+        .animation(Motion.fade, value: shown)
+        .accessibilityHidden(!shown)
     }
   }
 
@@ -701,6 +729,8 @@ struct StreamCard: View {
             .multilineTextAlignment(.leading)
           StreamSubline(stream: stream, showCategory: showCategory)
         }
+        // (All of it: sharing the height with the picture, at large text sizes the title lost its second line.)
+        .fixedSize(horizontal: false, vertical: true)
       }
       .contentShape(Rectangle())
     }
@@ -719,6 +749,7 @@ struct ChannelRow: View {
   let channel: Channel
   var subtitle: String?
   var liveViewers: Int?
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   var body: some View {
     HStack(spacing: Space.edge) {
@@ -728,7 +759,7 @@ struct ChannelRow: View {
         }
       VStack(alignment: .leading, spacing: Space.line) {
         Text(channel.name).font(.body.weight(.semibold)).lineLimit(1)
-        if let subtitle { Text(subtitle).font(.footnote).foregroundColor(.secondary).lineLimit(1) }
+        if let subtitle { Text(subtitle).font(.footnote).foregroundColor(.secondary).lineLimit(typeSize.isAccessibilitySize ? 2 : 1) }
       }
       Spacer()
       if let liveViewers { LiveBadge(viewers: liveViewers) }
@@ -754,6 +785,36 @@ struct CategoryTile: View {
     // The whole tile takes the tap, box art included (pictures don't take touches themselves, so
     // without this only the text did).
     .contentShape(Rectangle())
+  }
+}
+
+/// Over a list that couldn't be brought up to date: it's still there, from before.
+struct StaleNote: View {
+  let message: String
+
+  var body: some View {
+    HStack(spacing: Space.small) {
+      Image(systemName: "exclamationmark.triangle").foregroundColor(.orange)
+      Text(message)
+      Spacer(minLength: 0)
+    }
+    .font(.footnote).foregroundColor(.secondary)
+    .accessibilityElement(children: .combine)
+    .feedRow(top: Space.tight, bottom: Space.tight)
+  }
+}
+
+extension View {
+  /// Loads again by itself once there's a connection again, if it couldn't before.
+  func reloadsWhenBack(_ failed: Bool, _ reload: @escaping @MainActor () async -> Void) -> some View {
+    onReceive(NotificationCenter.default.publisher(for: NetworkWatch.changed)) { _ in
+      guard failed, NetworkWatch.shared.kind != .none else { return }
+      Task {
+        // (A moment for it to be usable.)
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        await reload()
+      }
+    }
   }
 }
 

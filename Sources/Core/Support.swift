@@ -92,7 +92,23 @@ final class URLSessionHTTPClient: HTTPClient, @unchecked Sendable {
     session.finishTasksAndInvalidate()
   }
 
+  #if DEBUG
+    /// (For trying the app out: every request fails, as with no connection, or waits first.)
+    /// (`-KestrelOffline YES`, or from `-KestrelOfflineAfter 8` seconds in, until `-KestrelOnlineAfter 20`.)
+    static let launched = Date()
+    static var pretendOffline: Bool {
+      let defaults = UserDefaults.standard, after = defaults.double(forKey: "KestrelOfflineAfter"), until = defaults.double(forKey: "KestrelOnlineAfter")
+      let since = Date().timeIntervalSince(launched)
+      return defaults.bool(forKey: "KestrelOffline") || (after > 0 && since > after && (until == 0 || since < until))
+    }
+    static let pretendSlow = UserDefaults.standard.double(forKey: "KestrelSlow")
+  #endif
+
   func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    #if DEBUG
+      if Self.pretendSlow > 0 { try? await Task.sleep(nanoseconds: UInt64(Self.pretendSlow * 1_000_000_000)) }
+      if Self.pretendOffline { throw URLError(.notConnectedToInternet) }
+    #endif
     let holder = CancellableTaskHolder()
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>) in

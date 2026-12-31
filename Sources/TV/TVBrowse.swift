@@ -390,7 +390,7 @@ struct TVSettingsView: View {
           Text("Kestrel's own player keeps streams about a second behind live. Off, or if it can't play a stream, the Apple player plays it (about 4–5 seconds behind).")
         }
         Section {
-          Toggle("Audio compressor", isOn: $store.audioCompressor)
+          Toggle("Even out loud and quiet", isOn: $store.audioCompressor)
         } footer: {
           Text("Evens out the volume in Kestrel's player: loud moments come down and quiet ones up.")
         }

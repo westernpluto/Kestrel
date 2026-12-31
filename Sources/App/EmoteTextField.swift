@@ -72,6 +72,7 @@ struct EmoteTextField: UIViewRepresentable {
     view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     view.setContentHuggingPriority(.defaultLow, for: .horizontal)
     view.placeholder = placeholder
+    view.accessibilityLabel = "Message"
     context.coordinator.render(view, text: text, cursor: (text as NSString).length)
     return view
   }

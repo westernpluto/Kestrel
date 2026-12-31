@@ -189,7 +189,7 @@ final class KestrelController {
     } catch StreamSession.StartError.offline {
       model?.phase = .offline
     } catch {
-      model?.phase = .failed(error.localizedDescription)
+      model?.phase = .failed(error.plain)
     }
   }
 

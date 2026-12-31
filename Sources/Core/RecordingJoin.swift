@@ -5,6 +5,27 @@
 import Foundation
 
 enum RecordingJoin {
+  /// How much of the stream was passed over by `time` in the whole: when in the broadcast a moment is, is
+  /// where the whole starts in it, and the time in the whole, and this.
+  static func missing(before time: Double, joins: [(at: Double, missing: Double)]) -> Double {
+    joins.reduce(0) { $0 + ($1.at <= time ? $1.missing : 0) }
+  }
+
+  /// The stretches of the broadcast in a recording that starts `start` seconds into it and is `length` long.
+  static func stretches(start: Double, length: Double, joins: [(at: Double, missing: Double)]) -> [ClosedRange<Double>] {
+    var found: [ClosedRange<Double>] = []
+    var from = 0.0
+    var passed = start
+    // (Stopped and started again within the same second: one stretch.)
+    for join in joins where join.at > from && join.at < length && join.missing >= 1 {
+      found.append((passed + from)...(passed + join.at))
+      from = join.at
+      passed += join.missing
+    }
+    found.append((passed + from)...(passed + max(from, length)))
+    return found
+  }
+
   /// The pieces' playlists (each as the recorder writes it, its files named relative to it) joined
   /// into one: each piece's files point back into its own folder (`/rec/<id>/<file>`), a
   /// discontinuity between pieces, one header, and the end only once the last piece has ended.

@@ -443,7 +443,7 @@ final class PlayerModel: ObservableObject {
     } catch StreamSession.StartError.offline {
       phase = .offline
     } catch {
-      phase = .failed(error.localizedDescription)
+      phase = .failed(error.plain)
     }
   }
 
@@ -513,7 +513,7 @@ final class PlayerModel: ObservableObject {
         self.chapters = found
       }
     } catch {
-      phase = .failed(error.localizedDescription)
+      phase = .failed(error.plain)
     }
   }
 
@@ -1017,6 +1017,8 @@ final class PlayerModel: ObservableObject {
   /// with a spinner on it first.
   func stopAfterFade() {
     guard !stopped else { return }
+    // (Nothing to fade yet: at once. Its sound could still have started meanwhile.)
+    guard phase == .playing else { return stop() }
     kestrel?.setMuted(true)
     player.isMuted = true
     rewindPlayer.isMuted = true

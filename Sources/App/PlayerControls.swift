@@ -1272,9 +1272,10 @@ struct ChaptersMenu: View, Equatable {
         Button {
           seek(chapter.offset)
         } label: {
-          // When and the category, the title under it (the menu shows a second line that way).
-          Text("\(timeLabel(chapter.offset))  \(chapter.name)")
-          if let title = chapter.title, chapter.category != nil { Text(title) }
+          // The category, with when (and the title) under it: the menu makes a second line of a second
+          // text. (Side by side, all but the shortest names broke in two.)
+          Text(chapter.name)
+          Text([timeLabel(chapter.offset), chapter.category == nil ? nil : chapter.title].compactMap { $0 }.joined(separator: " · "))
           if chapter == playing { Image(systemName: "checkmark") }
         }
       }
@@ -1443,7 +1444,8 @@ struct StreamInfoBar: View {
       VStack(alignment: .leading, spacing: Space.line) {
         Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
         HStack(spacing: Space.tight) {
-          Text(model.channel?.name ?? "").font(.footnote.weight(.semibold)).foregroundColor(.white.opacity(0.85))
+          // (Who comes before what, on a phone too narrow for both.)
+          Text(model.channel?.name ?? "").font(.footnote.weight(.semibold)).foregroundColor(.white.opacity(0.85)).layoutPriority(0.5)
           if case .video(let video) = target {
             if let category = video.categoryName {
               Text("· \(category)").font(.footnote).foregroundColor(.accentTeal).accessibilityLabel(category)

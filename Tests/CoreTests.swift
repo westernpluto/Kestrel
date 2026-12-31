@@ -1076,6 +1076,21 @@ func testIRC() {
 }
 
 func testChatReplay() {
+  // Subs, gifts and streaks come with Twitch's sentence in the message itself.
+  func replayed(_ name: String, _ pieces: [(String, String?)]) -> ChatMessage? {
+    let fragments = pieces.map { piece -> [String: Any] in piece.1.map { ["text": piece.0, "emote": ["emoteID": $0]] } ?? ["text": piece.0] }
+    return ChatMessage(comment: JSONValue(["id": "c", "commenter": ["login": name.lowercased(), "displayName": name], "message": ["fragments": fragments]] as [String: Any]))
+  }
+  let streak = replayed("Fan", [("Fan watched 3 consecutive streams and sparked a watch streak! HI ", nil), ("Kappa", "25"), (" :)", nil)])
+  check(streak?.kind == .system && streak?.systemText == "Fan watched 3 consecutive streams and sparked a watch streak!", "replay: a streak (\(streak?.systemText ?? "nil"))")
+  check(streak?.text == "HI Kappa :)" && streak?.emotes.first?.range == 3...7, "replay: what was said with it, its emotes in place (\(streak?.text ?? "nil"))")
+  let gift = replayed("Fan", [("Fan is gifting 1 Tier 1 Subs to some_one's community! They've gifted a total of 1 in the channel! ", nil)])
+  check(gift?.systemText == "Fan is gifting 1 Tier 1 Subs to some_one's community! They've gifted a total of 1 in the channel!" && gift?.text == "", "replay: gifts (\(gift?.systemText ?? "nil"))")
+  let months = replayed("Fan", [("Fan subscribed with Prime. They've subscribed for 12 months, currently on a 3 month streak! W stream.", nil)])
+  check(months?.systemText?.hasSuffix("3 month streak!") == true && months?.text == "W stream.", "replay: a resub and its message (\(months?.text ?? "nil"))")
+  for said in ["Fan gifted me nothing.", "hello Fan subscribed at Tier 1.", "Fan is here!", "Fan"] {
+    check(replayed("Fan", [(said, nil)])?.kind == .message, "replay: \(said) is just a message")
+  }
   // A fake VOD chat: a message every 2 s for an hour. The API returns up to 40 messages from the
   // asked offset (only by offset, like Twitch for other apps).
   let all = (0..<1800).map { n -> ReplayComment in
@@ -2467,6 +2482,11 @@ func testRecordingJoin() {
   check(snapJoined.contains("/rec/a/seg0.m4s") && snapJoined.contains("/rec/b/seg0.ts") && snapJoined.contains("PLAYLIST-TYPE:VOD"), "pieces joined")
   let t0 = Date(timeIntervalSince1970: 1_000_000)
   let gaps = RecordingJoin.gaps([(t0, 100), (t0.addingTimeInterval(160), 50), (t0.addingTimeInterval(210), 10)])
+  // Where each piece was in the broadcast (the whole begins 1000 s into it; 60 s went by at the first join).
+  let stretches = RecordingJoin.stretches(start: 1000, length: 160, joins: gaps)
+  check(stretches == [1000...1100, 1160...1220], "joined: the stretches of the broadcast (\(stretches))")
+  check(RecordingJoin.stretches(start: 5, length: 20, joins: []) == [5...25], "joined: one piece is one stretch")
+  check(RecordingJoin.missing(before: 99, joins: gaps) == 0 && RecordingJoin.missing(before: 100, joins: gaps) == 60, "joined: later moments are later in the broadcast")
   check(gaps.count == 2 && gaps[0].at == 100 && gaps[0].missing == 60 && gaps[1].at == 150 && gaps[1].missing == 0, "gaps: \(gaps)")
 }
 
@@ -2957,6 +2977,9 @@ func testCodeSignIn() {
     check(offline == .unknown, "offline: \(offline)")
     let down = await TwitchDeviceLogin.checked(saved, http: ScriptedClient(["/oauth2/validate": [(503, "")]]))
     check(down == .unknown, "Twitch down: \(down)")
+    let busy = await TwitchDeviceLogin.renew(saved, http: ScriptedClient(["/oauth2/token": [(429, "")]]))
+    check(busy == .unknown, "too many requests isn't signed out: \(busy)")
+    check(TwitchDeviceLogin.Grant(accessToken: "a", refreshToken: nil, expiresIn: nil).expiry().timeIntervalSinceNow > 3600, "a token without an end isn't renewed at once")
     let half = await TwitchDeviceLogin.renew(saved, http: ScriptedClient(["/oauth2/token": [(500, "")]]))
     check(half == .unknown, "renewal unanswered: \(half)")
     done.signal()
@@ -3016,6 +3039,20 @@ func testMP4Writer() {
       let size = H264.pictureSize(sps: sets.sps)
       check(size != nil && size!.width > size!.height, "\(name): picture size \(String(describing: size))")
     }
+    // An encoder's timing notes (SEI) on every frame are left out: with them the watch showed no picture.
+    let start = Data([0, 0, 0, 1])
+    let noted = video.map { frame in
+      var frame = frame
+      frame.data = start + Data([0x06, 0x01, 0x04, 0x00, 0x08, 0x00, 0x10, 0x80]) + frame.data
+      return frame
+    }
+    check(MP4Writer.file(.init(video: noted, audio: audio)) == file, "\(name): the encoder's notes aren't in the file")
+    // A second picture parameter set, for the frames between keyframes, goes in with the first.
+    let second = Data([0x68, 0x5B, 0xA1, 0xB2, 0xC3, 0xD4])
+    var twoSets = video
+    if let key = twoSets.firstIndex(where: \.isKeyframe) { twoSets[key].data = start + second + twoSets[key].data }
+    let both = MP4Writer.file(.init(video: twoSets, audio: audio))
+    check(both?.range(of: Data([0, 6]) + second) != nil && both?.count == file.count + 8, "\(name): every picture parameter set is in the file")
     // With the previous file's last sound frame in front (edited out of what plays): one frame
     // more of sound in the file, the same length played.
     if let primer = audio.first, let primed = MP4Writer.file(.init(video: video, audio: audio, audioPrimer: primer)) {

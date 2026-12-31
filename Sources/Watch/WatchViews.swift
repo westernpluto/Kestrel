@@ -170,6 +170,7 @@ struct WatchSettingsView: View {
       }
       Toggle("Always this quality", isOn: $store.fixedQuality)
       Toggle("Chat", isOn: $store.chatShown)
+      Toggle("Statistics", isOn: $store.statsShown)
       if let session = store.session {
         Section {
           Button("Sign out \(session.login)", role: .destructive) { store.signOut() }
@@ -256,31 +257,21 @@ struct PlayerView: View {
         }
         .aspectRatio(16 / 9, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 8))
+        // (watchOS's own buttons and volume dial are fifty points whatever they're given: in less, they
+        // lay over the picture and the title, and the dial's side was cut off.)
         HStack(spacing: 6) {
-          VolumeControl().frame(width: 30, height: 30)
-          Spacer()
-          Button {
-            choosingQuality = true
-          } label: {
-            Image(systemName: "slider.horizontal.3")
-          }
-          .buttonStyle(.bordered)
-          .frame(width: 44, height: 30)
-          .accessibilityLabel("Quality")
-          .disabled(player.qualities.isEmpty)
-          Button {
+          VolumeControl().frame(width: VolumeControl.size, height: VolumeControl.size)
+          Spacer(minLength: 0)
+          rowButton("slider.horizontal.3", label: "Quality") { choosingQuality = true }
+            .disabled(player.qualities.isEmpty)
+          rowButton("arrow.up.left.and.arrow.down.right", label: "Full screen") {
             withAnimation { full = true }
             showControls()
-          } label: {
-            Image(systemName: "arrow.up.left.and.arrow.down.right")
           }
-          .buttonStyle(.bordered)
-          .frame(width: 44, height: 30)
-          .accessibilityLabel("Full screen")
         }
         Text(player.qualityLabel.isEmpty ? stream.title : "\(player.qualityLabel) · \(stream.title)")
           .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-        if player.phase == .playing {
+        if player.phase == .playing, store.statsShown {
           // What's going on, to tell stalls from files the watch won't play.
           Text(
             String(format: "%.0f s in hand · %d stalls · %d dropped · %d failed", player.ahead, player.stalls, player.dropped, player.failed)
@@ -309,16 +300,17 @@ struct PlayerView: View {
                 withAnimation { full = false }
                 zoomed = false
               }
+              // (Nothing at the right: watchOS keeps the time there.)
+              Spacer()
+            }
+            Spacer()
+            HStack {
+              VolumeControl().frame(width: VolumeControl.size, height: VolumeControl.size)
               Spacer()
               controlButton(zoomed ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                 label: zoomed ? "Fit" : "Fill") {
                 withAnimation { zoomed.toggle() }
               }
-            }
-            Spacer()
-            HStack {
-              VolumeControl().frame(width: 32, height: 32)
-              Spacer()
               controlButton(player.userPaused ? "play.fill" : "pause.fill", label: player.userPaused ? "Play" : "Pause") {
                 player.togglePause()
               }
@@ -374,6 +366,18 @@ struct PlayerView: View {
     .contentShape(Rectangle())
   }
 
+  /// Under the picture: as big as the volume dial beside it.
+  private func rowButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Image(systemName: symbol).font(.system(size: 17, weight: .semibold))
+        .frame(width: 44, height: 44)
+        .background(Color.white.opacity(0.16), in: Circle())
+        .contentShape(Circle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(label)
+  }
+
   private func controlButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
     Button {
       action()
@@ -404,6 +408,9 @@ struct PlayerView: View {
 
 /// The watch's own volume (the Digital Crown turns it once it's tapped).
 struct VolumeControl: WKInterfaceObjectRepresentable {
+  /// What it takes up, whatever it's given.
+  static let size: CGFloat = 50
+
   func makeWKInterfaceObject(context: Context) -> WKInterfaceVolumeControl {
     WKInterfaceVolumeControl(origin: .local)
   }

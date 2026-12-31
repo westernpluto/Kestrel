@@ -1000,6 +1000,8 @@ struct Avatar: View {
       fallback: url.flatMap(URL.init(string:)))
       .frame(width: size, height: size)
       .clipShape(Circle())
+      // (Whose it is is written beside it: VoiceOver read each out as "image".)
+      .accessibilityHidden(true)
   }
 }
 

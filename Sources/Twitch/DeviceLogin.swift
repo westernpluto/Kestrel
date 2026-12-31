@@ -34,7 +34,8 @@ enum TwitchDeviceLogin {
     var refreshToken: String?
     var expiresIn: Int?
 
-    func expiry(now: Date = Date()) -> Date? { expiresIn.map { now.addingTimeInterval(TimeInterval($0)) } }
+    /// (Twitch not saying: three hours, less than it's been. With none at all, it was renewed every minute.)
+    func expiry(now: Date = Date()) -> Date { now.addingTimeInterval(TimeInterval(expiresIn ?? 3 * 3600)) }
   }
 
   enum Poll: Equatable, Sendable {
@@ -90,7 +91,16 @@ enum TwitchDeviceLogin {
         case .expired: break waiting
         case .refused(let reason): throw Failure(errorDescription: "Twitch said: \(reason)")
         case .done(let grant):
-          let who = try await TwitchAuth.validate(token: grant.accessToken, http: http, clientID: clientID)
+          // (Approved: a dropped connection right now isn't a reason to have to do it all again.)
+          var who: (login: String, userID: String)?
+          for attempt in 1...4 where who == nil {
+            do {
+              who = try await TwitchAuth.validate(token: grant.accessToken, http: http, clientID: clientID)
+            } catch where !(error is TwitchAuth.ValidationError) && attempt < 4 {
+              try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_000_000_000)
+            }
+          }
+          guard let who else { return nil }
           return TwitchAuth.Session(
             token: grant.accessToken, login: who.login, userID: who.userID, deviceID: nil, clientID: clientID,
             refreshToken: grant.refreshToken, expiresAt: grant.expiry())
@@ -204,7 +214,8 @@ enum TwitchDeviceLogin {
     if response.statusCode == 200, let token = body["access_token"].string {
       return Grant(accessToken: token, refreshToken: body["refresh_token"].string ?? refreshToken, expiresIn: body["expires_in"].int)
     }
-    if response.statusCode >= 500 { throw Failure(errorDescription: "Twitch answered HTTP \(response.statusCode)") }
-    return nil
+    // (Only these say the sign-in's over. Anything else, too many requests at once, say, is for later.)
+    if [400, 401, 403].contains(response.statusCode) { return nil }
+    throw Failure(errorDescription: "Twitch answered HTTP \(response.statusCode)")
   }
 }

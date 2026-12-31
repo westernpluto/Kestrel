@@ -106,18 +106,38 @@ final class TwitchAccount: ObservableObject {
     }
   }
 
-  private func renewIfNeeded() async {
+  func renewIfNeeded() async {
     guard let session, session.refreshToken != nil, (session.expiresAt ?? .distantPast).timeIntervalSinceNow < 600 else { return }
-    let answer = await TwitchDeviceLogin.renew(session, http: URLSessionHTTPClient(timeout: 10))
-    // (Signed out, or in as someone else, while Twitch was answering.)
-    guard self.session == session else { return }
-    switch answer {
-    case .renewed(let renewed): save(renewed)
-    case .unknown: break
-    case .over:
-      ActivityLog.shared.add("Twitch no longer accepts the saved sign-in")
-      signOut()
+    let ranOut = (session.expiresAt ?? .distantPast) < Date()
+    // Run out already (Kestrel was closed, the Mac asleep): what was asked for with it came back refused.
+    if await renew(), ranOut { await FollowingStore.shared.refresh(force: true) }
+  }
+
+  private var underway: Task<Bool, Never>?
+
+  /// A new token now (Twitch turned this one down). Whether there is one.
+  func renew() async -> Bool {
+    // (One at a time: each new token ends the one before, and two at once ended each other's.)
+    if let underway { return await underway.value }
+    guard let session, session.refreshToken != nil else { return false }
+    let task = Task { () -> Bool in
+      let answer = await TwitchDeviceLogin.renew(session, http: URLSessionHTTPClient(timeout: 10))
+      // (Signed out, or in as someone else, while Twitch was answering.)
+      guard self.session == session else { return false }
+      switch answer {
+      case .renewed(let renewed):
+        save(renewed)
+        return true
+      case .unknown: return false
+      case .over:
+        ActivityLog.shared.add("Twitch no longer accepts the saved sign-in")
+        signOut()
+        return false
+      }
     }
+    underway = task
+    defer { underway = nil }
+    return await task.value
   }
 
   func signIn(token rawToken: String, deviceID: String?) async throws {
@@ -236,7 +256,7 @@ struct TwitchLoginView: View {
       try await account.signIn(token: token, deviceID: deviceID)
       dismiss()
     } catch {
-      self.error = error.localizedDescription
+      self.error = error.plain
     }
   }
 }
@@ -322,7 +342,7 @@ private struct TwitchCodeView: View {
       await TwitchAccount.shared.signIn(session)
       done()
     } catch {
-      (code, trouble, turnedDown) = (nil, error.localizedDescription, true)
+      (code, trouble, turnedDown) = (nil, error.plain, true)
     }
   }
 }

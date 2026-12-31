@@ -3,7 +3,7 @@ import SwiftUI
 /// Live channels and categories, side by side: swipe between them or use the switch on top.
 struct BrowseView: View {
   enum Mode: String, CaseIterable, Hashable { case live = "Live", categories = "Categories" }
-  @State private var margins = PageMargins()
+  @State private var margins = PageMarginProbe.latest
   @State private var width: CGFloat = 0
   @Environment(\.horizontalSizeClass) private var sizeClass
   @State private var mode: Mode = .live
@@ -80,12 +80,14 @@ struct BrowseView: View {
       // (Ready for the switch: loading as it was tapped, they cut its slide short, to a spinner.)
       if categories.items.isEmpty { await categories.refresh() }
     }
-    .onChange(of: filter.version) { _ in Task { await streams.refresh() } }
+    .onChange(of: filter.version) { _ in Task { await streams.refresh(other: true) } }
+    .reloadsWhenBack(streams.error != nil) { [streams] in await streams.refresh() }
+    .reloadsWhenBack(categories.error != nil) { [categories] in await categories.refresh() }
     .onReceive(NotificationCenter.default.publisher(for: ScreenTour.showCategories)) { _ in
       withAnimation(Motion.large) { mode = mode == .categories ? .live : .categories }
     }
     .onChange(of: mode) { newMode in
-      if newMode == .categories, categories.items.isEmpty { Task { await categories.refresh() } }
+      if newMode == .categories, categories.items.isEmpty, !categories.isLoading { Task { await categories.refresh() } }
     }
   }
 }
@@ -99,6 +101,7 @@ struct StreamRows: View {
   var onward: (title: String, run: () -> Void)?
 
   var body: some View {
+    if let error = paginator.error, !paginator.items.isEmpty { StaleNote(message: error) }
     AdaptiveFeed(items: paginator.items, reached: { paginator.loadMoreIfNeeded(current: $0) }) { stream in
       StreamTile(stream: stream, showCategory: showCategory)
     }
@@ -216,7 +219,8 @@ struct CategoryView: View {
     .toolbar {
       ToolbarItem(placement: .navigationBarTrailing) { StreamFilterMenu(filter: filter, inCategory: true) }
     }
-    .onChange(of: filter.version) { _ in Task { await streams.refresh() } }
+    .onChange(of: filter.version) { _ in Task { await streams.refresh(other: true) } }
+    .reloadsWhenBack(streams.error != nil) { [streams] in await streams.refresh() }
     .task { if streams.items.isEmpty { await streams.refresh() } }
   }
 }
@@ -352,7 +356,7 @@ final class SearchModel: ObservableObject {
         error = nil
         searchedAt = Date()
       } catch {
-        if !Task.isCancelled { self.error = error.localizedDescription }
+        if !Task.isCancelled { self.error = error.plain }
       }
     }
   }
@@ -371,7 +375,7 @@ final class SearchModel: ObservableObject {
       top = page.items
       topError = page.items.isEmpty ? "Nothing came back from Twitch." : nil
     } catch {
-      if top.isEmpty { topError = error.localizedDescription }
+      if top.isEmpty { topError = error.plain }
     }
     Task { _ = await LiveIndex.shared.load(force: force) }
   }
@@ -455,6 +459,7 @@ struct SearchView: View {
     .onChange(of: model.text) { _ in model.search() }
     .onReceive(NotificationCenter.default.publisher(for: ScreenTour.searchFor)) { note in model.text = note.object as? String ?? "" }
     .onSubmit(of: .search) { model.search(debounce: false) }
+    .reloadsWhenBack(model.topError != nil || model.error != nil) { [model] in await model.refresh() }
     .sectionTitle("Search")
   }
 
@@ -620,8 +625,14 @@ final class FollowingStore: ObservableObject {
   @Published private(set) var isLoading = false
   @Published private(set) var loaded = false
   @Published private(set) var error: String?
-  /// Something to tell the user about a follow that didn't go through.
+  /// Something to tell the user: a follow that didn't go through, a link that couldn't be opened.
   @Published var notice: String?
+  private(set) var noticeTitle = "Following"
+
+  func tell(_ message: String, title: String = "Following") {
+    noticeTitle = title
+    notice = message
+  }
   private var lastRefresh = Date.distantPast
   /// Follows changed here recently: Twitch's list can take a moment to catch up.
   private var recentChanges: [String: (follow: Bool, at: Date)] = [:]
@@ -698,9 +709,9 @@ final class FollowingStore: ObservableObject {
       ActivityLog.shared.add("Couldn't \(follow ? "follow" : "unfollow") \(channel.name) on Twitch: \(error.localizedDescription)")
       if follow {
         if !FavoritesStore.shared.contains(channel) { FavoritesStore.shared.toggle(channel) }
-        notice = "Twitch didn't accept the follow (\(error.localizedDescription)), so \(channel.name) was added to Kestrel's Following list instead."
+        tell("Twitch didn't accept the follow, so \(channel.name) was added to Kestrel's Following list instead. (\(error.plain))")
       } else {
-        notice = "Twitch didn't accept the unfollow (\(error.localizedDescription))."
+        tell("Twitch didn't accept the unfollow. (\(error.plain))")
       }
     }
   }
@@ -737,7 +748,7 @@ final class FollowingStore: ObservableObject {
         }
       } catch where error.isCancellation {
       } catch {
-        problem = "Couldn't load your Twitch follows (\(error.localizedDescription))."
+        problem = "Couldn't load your Twitch follows. \(error.plain)"
       }
     } else {
       twitchFollowIDs = []
@@ -754,13 +765,18 @@ final class FollowingStore: ObservableObject {
         }
       } catch where error.isCancellation {
       } catch {
-        problem = problem ?? error.localizedDescription
+        problem = problem ?? error.plain
       }
       for channel in hearted where liveByID[channel.id] == nil && offlineByID[channel.id] == nil {
         offlineByID[channel.id] = OfflineChannel(channel: channel)
       }
     }
 
+    // (Couldn't be brought up to date: what was there stays, instead of an empty page.)
+    if let problem, loaded, !live.isEmpty || !offline.isEmpty {
+      error = problem
+      return
+    }
     live = liveByID.values.sorted { $0.viewers > $1.viewers }
     offline = offlineByID.values.sorted { a, b in
       switch (a.lastLive, b.lastLive) {
@@ -794,7 +810,11 @@ struct FollowingView: View {
       if account.session == nil { signInCard.feedRow(top: Space.tight) }
       RecordingsFeedRow()
       if let error = store.error {
-        ErrorBanner(message: error) { Task { await store.refresh() } }.feedRow()
+        if store.live.isEmpty {
+          ErrorBanner(message: error) { Task { await store.refresh() } }.feedRow()
+        } else {
+          StaleNote(message: error)
+        }
       }
       if store.loaded, store.live.isEmpty, store.error == nil {
         // (Something to watch either way: this was an empty page, the first thing anyone saw.)
@@ -817,8 +837,9 @@ struct FollowingView: View {
               // (Not a Label: in a list it sets its icon apart, in a column of its own.)
               HStack(spacing: Space.small) {
                 Image(systemName: "rectangle.split.2x2").foregroundColor(.accentTeal)
-                Text("Multi-view")
+                Text("Multi-view").lineLimit(1).fixedSize()
               }
+              .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
               .font(.subheadline.weight(.semibold))
               .padding(.horizontal, Space.edge)
               .frame(minHeight: 32)
@@ -857,6 +878,7 @@ struct FollowingView: View {
     // (Again when the account or the hearted channels change, or the list is a minute old: each
     // visit to the tab fetched every follow again.)
     .task(id: refreshKey) { await store.refresh(for: refreshKey) }
+    .reloadsWhenBack(store.error != nil) { [store] in await store.refresh(force: true) }
     .sheet(isPresented: $showLogin) { TwitchLoginView() }
   }
 

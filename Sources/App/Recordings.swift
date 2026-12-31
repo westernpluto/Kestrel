@@ -390,7 +390,7 @@ final class RecordingStore: ObservableObject {
     guard !active.isEmpty else { return }
     let content = UNMutableNotificationContent()
     content.title = "Recording paused"
-    content.body = "iOS pauses Kestrel in the background unless a stream is playing (or Run in the background is on, under Recordings). Open Kestrel to carry on recording."
+    content.body = "iOS pauses Kestrel in the background unless a stream is playing (or Keep going in the background is on, under Recordings). Open Kestrel to carry on recording."
     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "recording-paused", content: content, trigger: nil))
   }
 }
@@ -910,6 +910,8 @@ struct RecordingPlayerScreen: View {
   /// it was, not how far into the recording): from the dated playlist, or worked out from when the
   /// recording began.
   private var streamBase: Double? {
+    // (Pieces joined: the date where it is now is past stretches that weren't recorded.)
+    if !joins.isEmpty, let offset = info.streamOffset { return offset }
     if let date = playback.currentDate, let start = info.streamStartedAt {
       let base = date.timeIntervalSince(start) - playback.position
       if base >= -5, base < 7 * 24 * 3600 { return max(0, base) }
@@ -922,7 +924,8 @@ struct RecordingPlayerScreen: View {
     return VStack(spacing: 2) {
       if let base, playback.end > 0 {
         BroadcastStrip(
-          start: base, end: base + playback.end, position: base + playback.position,
+          stretches: RecordingJoin.stretches(start: base, length: playback.end, joins: joins),
+          position: base + playback.position + RecordingJoin.missing(before: playback.position, joins: joins),
           live: recording, liveNow: info.streamStartedAt.map { Date().timeIntervalSince($0) })
           .padding(.horizontal, Space.edge)
           .padding(.bottom, Space.small)
@@ -934,8 +937,9 @@ struct RecordingPlayerScreen: View {
           marks: joins.map { max(0, $0.at - 1)...($0.at + 1) },
           // Where the title or category changed, and what it was there.
           ticks: chapters.map(\.offset),
-          label: { [recording, playback, base, chapters] time in
-            let when = recording && playback.end - time < 15 ? "Latest" : Format.duration(Int((base ?? 0) + time))
+          label: { [recording, playback, base, chapters, joins] time in
+            let passed = base == nil ? 0 : RecordingJoin.missing(before: time, joins: joins)
+            let when = recording && playback.end - time < 15 ? "Latest" : Format.duration(Int((base ?? 0) + time + passed))
             guard let chapter = BroadcastChapter.at(time, in: chapters) else { return when }
             return "\(when) · \(chapter.name)"
           },
@@ -952,7 +956,7 @@ struct RecordingPlayerScreen: View {
           // On the stream's clock: when in the broadcast this is.
           HStack(spacing: Space.tight) {
             Image(systemName: "clock").font(.system(size: 10, weight: .bold)).foregroundColor(.white.opacity(0.7))
-            Text(Format.duration(Int(base + playback.position))).font(.caption.monospacedDigit().weight(.semibold))
+            Text(Format.duration(Int(base + playback.position + RecordingJoin.missing(before: playback.position, joins: joins)))).font(.caption.monospacedDigit().weight(.semibold))
             Text("into the stream").font(.caption2).foregroundColor(.white.opacity(0.6))
           }
           .lineLimit(1)
@@ -1071,19 +1075,22 @@ struct RecordingPlayerScreen: View {
 /// The whole broadcast as a thin line, with the stretch this recording covers lit and where
 /// playback is in it: "recorded from 0:42:10 to 1:30:05 of the stream" at a glance.
 struct BroadcastStrip: View {
-  /// On the stream's clock (seconds since it went live).
-  let start: Double
-  let end: Double
+  /// What was recorded of it, on the stream's clock (seconds since it went live): more than one stretch
+  /// when it was recorded in parts.
+  let stretches: [ClosedRange<Double>]
   let position: Double
   /// Still recording: the stream is live, now `liveNow` seconds in.
   let live: Bool
   var liveNow: Double?
 
+  private var start: Double { stretches.first?.lowerBound ?? 0 }
+  private var end: Double { stretches.last?.upperBound ?? 0 }
+
   var body: some View {
     let total = max(end, live ? (liveNow ?? end) : end, 1)
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: Space.small) {
-        Text("Recorded \(Format.duration(Int(start)))–\(live ? "now" : Format.duration(Int(end))) of the stream")
+        Text("Recorded \(Format.duration(Int(start)))–\(live ? "now" : Format.duration(Int(end))) of the stream\(stretches.count > 1 ? ", in \(stretches.count) parts" : "")")
         Spacer(minLength: 6)
         Text(live ? "Live · \(Format.duration(Int(total)))" : Format.duration(Int(total)))
       }
@@ -1094,9 +1101,11 @@ struct BroadcastStrip: View {
         let width = geometry.size.width
         ZStack(alignment: .leading) {
           Capsule().fill(Color.white.opacity(0.14))
-          Capsule().fill(Color.white.opacity(0.38))
-            .frame(width: max(3, width * CGFloat((end - start) / total)))
-            .offset(x: width * CGFloat(start / total))
+          ForEach(Array(stretches.enumerated()), id: \.offset) { _, stretch in
+            Capsule().fill(Color.white.opacity(0.38))
+              .frame(width: max(3, width * CGFloat((stretch.upperBound - stretch.lowerBound) / total)))
+              .offset(x: width * CGFloat(stretch.lowerBound / total))
+          }
           Circle().fill(Color.accentTeal)
             .frame(width: 8, height: 8)
             .offset(x: width * CGFloat(min(position, total) / total) - 4)
@@ -1494,7 +1503,7 @@ enum VODDownloadChoice {
     case 720...: perHour = 1.5
     case 480...: perHour = 0.6
     case 360...: perHour = 0.3
-    default: perHour = 0.08
+    default: perHour = 0.1
     }
     let gigabytes = perHour * max(Double(seconds) / 3600, 0.05)
     return gigabytes >= 1 ? String(format: "≈%.1f GB", gigabytes) : String(format: "≈%.0f MB", gigabytes * 1000)

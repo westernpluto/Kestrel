@@ -168,6 +168,8 @@ final class ChatController: ObservableObject {
   private var room: [String: String] = [:]
   private var signedInLogin: String?
   private var authRefused = false
+  /// A new token was asked for after Twitch turned this one down (once, until one's taken).
+  private var triedRenewing = false
 
   /// Set for a VOD: chat is replayed in time with the video instead of joined live.
   let replayVideoID: String?
@@ -621,6 +623,7 @@ final class ChatController: ObservableObject {
 
   private func connect() {
     guard running else { return }
+    socket?.cancel(with: .goingAway, reason: nil)
     status = .connecting
     canSend = false
     let task = URLSession.shared.webSocketTask(with: URL(string: "wss://irc-ws.chat.twitch.tv:443")!)
@@ -716,7 +719,11 @@ final class ChatController: ObservableObject {
     attempt += 1
     status = .disconnected("Reconnecting…")
     let delay = min(15.0, pow(2, Double(min(attempt, 4))))
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.connect() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+      // (Connected some other way meanwhile, signing in, say: a second connection was opened beside it.)
+      guard let self, self.socket == nil else { return }
+      self.connect()
+    }
   }
 
   /// A line from chat's connection, read: what it says, and the chat message it makes (if any).
@@ -749,6 +756,7 @@ final class ChatController: ObservableObject {
         roomRules = Self.describe(room)
         emoteOnly = room["emote-only"] == "1"
       case "USERSTATE":
+        triedRenewing = false
         userState = irc.tags
         canSend = signedInLogin != nil
       case "CLEARMSG":
@@ -769,6 +777,21 @@ final class ChatController: ObservableObject {
         if message.localizedCaseInsensitiveContains("authentication failed")
           || message.localizedCaseInsensitiveContains("improperly formatted auth")
         {
+          // Signed in with a code, its token may just have run out (a Mac that was asleep): with a new one,
+          // once. (Reading as a guest meanwhile, as below.)
+          if !triedRenewing, TwitchAuth.shared.session?.refreshToken != nil {
+            triedRenewing = true
+            authRefused = true
+            Task { [weak self] in
+              guard await TwitchAccount.shared.renew() else { return }
+              self?.authRefused = false
+              self?.reconnect()
+            }
+            socket?.cancel(with: .goingAway, reason: nil)
+            socket = nil
+            connect()
+            return
+          }
           // The token doesn't work for chat: read as a guest instead of not at all.
           authRefused = true
           enqueue(ChatMessage(notice: "Twitch didn't accept your sign-in for chat, so it's read-only. Sign in again in Settings."))

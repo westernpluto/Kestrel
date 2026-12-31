@@ -15,6 +15,10 @@ enum Space {
   static let gap: CGFloat = 16
   /// Between a page's sections.
   static let section: CGFloat = 24
+
+  /// Under a chat's message box: just clear of the home indicator (its whole inset left a band of nothing
+  /// there), or of the keyboard (newer ones draw slightly above the frame they report).
+  static func underChat(inset: CGFloat, keyboard: CGFloat) -> CGFloat { keyboard > 0 ? keyboard + 14 : max(0, inset - 20) }
 }
 
 /// How round things are, by size.
@@ -55,6 +59,9 @@ extension View {
 struct PageMargins: Equatable {
   var leading: CGFloat = 16
   var trailing: CGFloat = 16
+
+  /// iPhone Duo: the bars' buttons are down the side of the page, which has no margin of its own there.
+  var buttonsAtSide: Bool { trailing == 0 }
 }
 
 private struct PageMarginsKey: EnvironmentKey { static let defaultValue = PageMargins() }
@@ -77,11 +84,17 @@ extension EnvironmentValues {
 /// Reads iOS's own margins where it's put (behind a page).
 struct PageMarginProbe: UIViewControllerRepresentable {
   @Binding var margins: PageMargins
+  /// As last read, for a page to start with (the next page's are nearly always the same: nothing moves
+  /// once it's been read there).
+  @MainActor static var latest = PageMargins()
 
   func makeUIViewController(context: Context) -> Probe { Probe() }
 
   func updateUIViewController(_ probe: Probe, context: Context) {
-    probe.found = { new in if margins != new { margins = new } }
+    probe.found = { new in
+      Self.latest = new
+      if margins != new { margins = new }
+    }
   }
 
   final class Probe: UIViewController {
@@ -204,6 +217,8 @@ struct FeedHeader<Trailing: View>: View {
       trailing()
     }
     .frame(minHeight: 32)
+    // (At the largest text sizes "Live" broke in two beside its button.)
+    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
   }
 }
 

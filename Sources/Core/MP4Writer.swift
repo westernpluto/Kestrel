@@ -38,10 +38,15 @@ enum MP4Writer {
     guard let firstKey = segment.video.firstIndex(where: { $0.isKeyframe && $0.codec == .h264 }) else { return nil }
     let frames = segment.video[firstKey...].filter { $0.codec == .h264 }
     guard let sets = frames.lazy.compactMap({ H264.parameterSets(AnnexB.units($0.data)) }).first else { return nil }
+    // (Every picture parameter set, not the first alone: an encoder may use one for keyframes and another
+    // for the frames between, which couldn't be read without theirs.)
+    let ppsList = Array(AnnexB.distinct(frames.flatMap { AnnexB.units($0.data).filter { H264.type($0) == 8 } }).prefix(255))
     let size = H264.pictureSize(sps: sets.sps) ?? (width: 640, height: 360)
 
     // Samples in decode order, length-prefixed; each one's duration from the next's decode time.
-    let videoSamples = frames.map { H264.sample(AnnexB.units($0.data)) }
+    // (Without the encoder's own notes on each frame, its timing and captions. The file has the times, and
+    // with them there the watch showed no picture at all, only sound.)
+    let videoSamples = frames.map { H264.sample(AnnexB.units($0.data).filter { H264.type($0) != 6 }) }
     let ordered = Array(frames)
     var durations: [UInt32] = []
     for i in ordered.indices {
@@ -104,7 +109,7 @@ enum MP4Writer {
       let audioChunk = mdatStart + UInt32(videoBytes)
       var tracks = Data()
       tracks += videoTrack(
-        id: 1, width: size.width, height: size.height, sps: sets.sps, pps: sets.pps, sizes: videoSamples.map { UInt32($0.count) },
+        id: 1, width: size.width, height: size.height, sps: sets.sps, pps: ppsList, sizes: videoSamples.map { UInt32($0.count) },
         durations: durations, offsets: offsets, keyframes: keyframes, chunk: videoChunk,
         mediaDuration: UInt32(clamping: videoMediaDuration), shown: videoShown, delay: videoDelay, mediaStart: videoMediaStart)
       if let audioConfig, !audio.isEmpty {
@@ -132,12 +137,13 @@ enum MP4Writer {
   // MARK: Tracks
 
   private static func videoTrack(
-    id: UInt32, width: Int, height: Int, sps: Data, pps: Data, sizes: [UInt32], durations: [UInt32], offsets: [UInt32],
+    id: UInt32, width: Int, height: Int, sps: Data, pps: [Data], sizes: [UInt32], durations: [UInt32], offsets: [UInt32],
     keyframes: [UInt32], chunk: UInt32, mediaDuration: UInt32, shown: UInt32, delay: UInt32, mediaStart: UInt32
   ) -> Data {
     var avcC = Data([1, sps.count > 1 ? sps[sps.startIndex + 1] : 66, sps.count > 2 ? sps[sps.startIndex + 2] : 0,
       sps.count > 3 ? sps[sps.startIndex + 3] : 30, 0xFF, 0xE1])
-    avcC += u16(UInt16(sps.count)) + sps + Data([1]) + u16(UInt16(pps.count)) + pps
+    avcC += u16(UInt16(sps.count)) + sps + Data([UInt8(pps.count)])
+    for set in pps { avcC += u16(UInt16(set.count)) + set }
     var entry = Data(count: 6) + u16(1)  // reserved, data reference index
     entry += Data(count: 16)  // pre-defined and reserved
     entry += u16(UInt16(clamping: width)) + u16(UInt16(clamping: height))

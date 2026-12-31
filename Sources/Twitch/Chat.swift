@@ -519,6 +519,29 @@ extension ChatMessage {
     }
     self.emotes = emotes
     timestamp = node["createdAt"].date ?? Date()
+    // A sub, a gift or a streak: here Twitch puts its sentence in the message itself, so it read
+    // "name: name gifted a sub". Shown as in live chat: the sentence, then what they said, if anything.
+    if let length = Self.noticeLength(in: text, names: [displayName, login]) {
+      let scalars = Array(text.unicodeScalars)
+      var start = length
+      while start < scalars.count, scalars[start] == " " { start += 1 }
+      kind = .system
+      systemText = String(String.UnicodeScalarView(scalars[..<length]))
+      self.text = String(String.UnicodeScalarView(scalars[start...]))
+      self.emotes = emotes.compactMap { emote in
+        emote.range.lowerBound >= start ? (emote.id, (emote.range.lowerBound - start)...(emote.range.upperBound - start)) : nil
+      }
+    }
+  }
+
+  /// How much of a replayed message is Twitch's own sentence about its sender ("name subscribed at
+  /// Tier 1. They've subscribed for 3 months!"), in Unicode scalars; nil when none of it is.
+  static func noticeLength(in text: String, names: [String]) -> Int? {
+    guard let name = names.first(where: { !$0.isEmpty && text.hasPrefix($0 + " ") }) else { return nil }
+    let rest = text.dropFirst(name.count + 1)
+    let sentence = #"^(subscribed (at Tier|with Prime)|gifted (a|\d+) |is gifting \d+ |watched \d+ consecutive |converted from |is continuing the Gift |is paying forward )[^!.]*[!.]( They[^!.]*[!.])*"#
+    guard let range = rest.range(of: sentence, options: .regularExpression) else { return nil }
+    return text[..<range.upperBound].unicodeScalars.count
   }
 }
 

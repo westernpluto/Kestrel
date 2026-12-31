@@ -385,8 +385,17 @@ enum DeepLink {
       } else {
         Task {
           // The channel's details first (chat needs its id).
-          let found = try? await TwitchAPI.shared.users(logins: [login])
-          if let channel = found?.first?.0 { app.playing = .live(channel) }
+          // (Said when it can't be: the link just did nothing.)
+          do {
+            let found = try await TwitchAPI.shared.users(logins: [login])
+            if let channel = found.first?.0 {
+              app.playing = .live(channel)
+            } else {
+              FollowingStore.shared.tell("There's no channel called \(login) on Twitch.", title: "Channel not found")
+            }
+          } catch {
+            FollowingStore.shared.tell(error.plain, title: "Couldn't open \(login)")
+          }
         }
       }
     case "recordings":
@@ -508,7 +517,7 @@ struct InstantAlertsView: View {
         Text(
           alerts.active
             ? "It runs every minute in your Cloudflare account and follows your follows list (and hearted channels) as Kestrel sees it change. With it on, you may want Kestrel's own go-live alerts off, or you'll get both."
-            : "In Cloudflare: My Profile → API Tokens → Create Token → “Edit Cloudflare Workers” template → Continue → Create, then paste the token here. Kestrel puts a small script (kestrel-live-alerts) in your account and keeps the token on this iPhone only. Cloudflare's free plan covers it."
+            : "In Cloudflare: My Profile → API Tokens → Create Token → “Edit Cloudflare Workers” template → Continue → Create, then paste the token here. Kestrel puts a small script (kestrel-live-alerts) in your account and keeps the token on this \(Mac.deviceName) only. Cloudflare's free plan covers it."
         )
       }
 

@@ -499,6 +499,9 @@ struct MultiviewScreen: View {
       .offset(x: -left)
     }
     .ignoresSafeArea(.keyboard)
+    // (A Mac window's title bar is empty while this is up: the pictures and chat go to the top, as the
+    // player's do, and only the buttons keep clear of the window's own.)
+    .ignoresSafeArea(.container, edges: Mac.running ? .top : [])
     .background(Color.black.ignoresSafeArea())
     .scaleEffect(1 - min(0.3, pull / 1400), anchor: .bottomTrailing)
     .offset(y: pull * 0.35)
@@ -700,7 +703,7 @@ struct MultiviewScreen: View {
       if let chat = model.chat, showChat {
         // Down to the window's bottom edge, like the player's chat: the message box keeps clear
         // of the home indicator and the keyboard by padding.
-        chatColumn(chat, bottomInset: keyboard.overlap > 0 ? keyboard.overlap + 14 : safeBottom, safeBottom: safeBottom)
+        chatColumn(chat, bottomInset: Space.underChat(inset: safeBottom, keyboard: keyboard.overlap), safeBottom: safeBottom)
           .frame(width: areas.chat.width, height: areas.chat.height)
           // Beside the pictures: swiped toward its edge, chat goes and the pictures take the room.
           .simultaneousGesture(
@@ -999,6 +1002,7 @@ struct MultiviewScreen: View {
       }
       .foregroundColor(.white.opacity(0.85))
       .padding(.horizontal, Space.edge)
+      .dynamicTypeSize(...DynamicTypeSize.xxLarge)
       .frame(height: 36)
       Divider().overlay(Color.hairline)
       ChatPanel(
@@ -1348,6 +1352,7 @@ struct MultiviewTileFace: View {
         maxPixels: 640, contentMode: .scaleAspectFit, placeholder: nil
       )
       .opacity(player.phase == .loading ? 0.45 : 0)
+      .accessibilityHidden(true)
       surface
         .opacity(player.phase == .playing ? 1 : 0)
         .allowsHitTesting(false)
@@ -1470,7 +1475,7 @@ struct MultiviewPicker: View {
 
         Section {
           if following.live.isEmpty {
-            Text(following.loaded ? "No one you follow is live right now." : "Loading…").foregroundColor(.secondary)
+            Text(following.error ?? (following.loaded ? "No one you follow is live right now." : "Loading…")).foregroundColor(.secondary)
           }
           ForEach(following.live) { stream in
             let added = model.contains(stream.channel)
@@ -1500,6 +1505,7 @@ struct MultiviewPicker: View {
               .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .disabled(!added && model.isFull)
             .opacity(!added && model.isFull ? 0.45 : 1)
           }

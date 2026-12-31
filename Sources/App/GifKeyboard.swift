@@ -123,7 +123,7 @@ final class GifKeyboardModel: ObservableObject {
         availability = tier >= 2 ? .available : .needsTier(have: tier)
         if tier >= 2 { search() }
       } catch {
-        availability = .failed(error.localizedDescription)
+        availability = .failed(error.plain)
       }
     }
   }
@@ -248,7 +248,8 @@ final class GifKeyboardModel: ObservableObject {
         ActivityLog.shared.add(
           "GIF not sent: \(result.error ?? "no error, no message") (wait \(result.secondsUntilCanSend) s) for \"\(gif.title)\" (\(gif.details)); Twitch said: \(result.raw)")
         switch result.error {
-        case "ERROR", "IntegrityCheckFailed" where TwitchAuth.shared.session?.clientID != nil:
+        case "ERROR" where TwitchAuth.shared.session?.clientID != nil,
+          "IntegrityCheckFailed" where TwitchAuth.shared.session?.clientID != nil:
           // Not about this GIF: it wants the website's proof, which signing in with a code has none of.
           notice = "Twitch only takes GIFs from people signed in through its website."
         case "TEMPORARILY_UNAVAILABLE": notice = "GIFs are unavailable right now. Try again later."
@@ -261,7 +262,7 @@ final class GifKeyboardModel: ObservableObject {
         case .none: notice = result.secondsUntilCanSend > 0 ? "Wait a moment before the next GIF." : "Couldn't tell whether it was sent: check chat."
         }
       } catch {
-        notice = "Couldn't send the GIF: \(error.localizedDescription)"
+        notice = "Couldn't send the GIF. \(error.plain)"
         ActivityLog.shared.add("GIF not sent: \(error.localizedDescription)")
       }
     }

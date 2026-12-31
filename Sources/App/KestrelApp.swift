@@ -33,6 +33,7 @@ struct KestrelApp: App {
       switch phase {
       case .active:
         PlaybackWarmup.run()
+        Task { await TwitchAccount.shared.renewIfNeeded() }
         LiveNotifier.shared.appBecameActive()
         AutoRecorder.shared.appBecameActive()
         DropsWatcher.shared.appBecameActive()
@@ -414,7 +415,7 @@ private struct FollowNoticeAlert: View {
   var body: some View {
     Color.clear
       .alert(
-        "Following",
+        following.noticeTitle,
         isPresented: Binding(get: { following.notice != nil }, set: { if !$0 { following.notice = nil } })
       ) {
         Button("OK", role: .cancel) {}

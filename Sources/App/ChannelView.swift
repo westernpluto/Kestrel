@@ -26,7 +26,7 @@ final class ChannelModel: ObservableObject {
       if page?.stream != nil { KestrelController.warm(login) }
     } catch where error.isCancellation {
     } catch {
-      self.error = error.localizedDescription
+      self.error = error.plain
     }
     await videos.refresh()
   }
@@ -58,6 +58,7 @@ struct ChannelView: View {
       }
     }
     .task { if model.page == nil { await model.load() } }
+    .reloadsWhenBack(model.error != nil) { [model] in await model.load() }
     // Back on the page after a while: whether they're live may have changed.
     .onAppear {
       if model.page != nil, Date().timeIntervalSince(model.loadedAt) > 60 { Task { await model.load() } }
@@ -213,6 +214,7 @@ struct VideoRow: View {
             .font(.caption).foregroundColor(.secondary).lineLimit(1)
           Text("\(Format.viewers(video.viewCount)) views").font(.caption).foregroundColor(.secondary)
         }
+        .fixedSize(horizontal: false, vertical: true)
         if !card { Spacer(minLength: 0) }
       }
       .frame(maxWidth: .infinity, alignment: .leading)

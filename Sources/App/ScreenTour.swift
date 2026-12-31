@@ -56,6 +56,13 @@ enum ScreenTour {
 
   @MainActor
   static func run() async {
+    #if DEBUG
+      _ = URLSessionHTTPClient.launched
+      let back = UserDefaults.standard.double(forKey: "KestrelOnlineAfter")
+      if back > 0 {
+        DispatchQueue.main.asyncAfter(deadline: .now() + back + 0.2) { NotificationCenter.default.post(name: NetworkWatch.changed, object: nil) }
+      }
+    #endif
     // `-KestrelLogEcho YES`: the activity log is printed too (read with `simctl launch --console-pty`).
     if UserDefaults.standard.bool(forKey: "KestrelLogEcho") {
       ActivityLog.shared.echo = true
@@ -162,6 +169,23 @@ enum ScreenTour {
           .environmentObject(app).environmentObject(FavoritesStore.shared).environmentObject(AppSettings.shared)
           .preferredColorScheme(.dark).tint(.accentTeal))
       AppWindow.current?.rootViewController?.present(host, animated: false)
+    case "cycle":
+      // Streams, videos and multi-view opened and closed over and over: nothing should be left behind.
+      app.tab = .browse
+      guard let streams = try? await TwitchAPI.shared.topStreams(first: 6).items, let top = streams.first else { return }
+      let videos = (try? await TwitchAPI.shared.videos(login: top.channel.login, first: 3).items) ?? []
+      for round in 0..<12 {
+        if round % 4 == 3, let video = videos.first(where: { $0.previewURL?.contains("404") != true }) { app.playing = .video(video) } else { app.playing = .live(streams[round % streams.count].channel) }
+        try? await Task.sleep(nanoseconds: 2_600_000_000)
+        app.playing = nil
+        try? await Task.sleep(nanoseconds: 900_000_000)
+      }
+      app.openMultiview(streams.prefix(3).map(\.channel))
+      try? await Task.sleep(nanoseconds: 4_000_000_000)
+      app.closeMultiview()
+      try? await Task.sleep(nanoseconds: 3_000_000_000)
+      print("CYCLE done")
+      fflush(stdout)
     case "motion":
       // Every large movement, one after the other, 2 seconds apart, to film (each noted as it starts).
       app.tab = .browse

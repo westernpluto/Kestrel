@@ -736,10 +736,7 @@ struct PlayerLayout: Equatable {
   ) {
     landscape = safe.width > safe.height
     self.large = large
-    // A little air above the keyboard (newer keyboards draw slightly above the frame they report).
-    // Without it, the message box sits just above the home indicator (the indicator's whole
-    // inset under it left a band of nothing under chat).
-    let bottomPad = keyboard > 0 ? keyboard + 14 : max(0, insets.bottom - 20)
+    let bottomPad = Space.underChat(inset: insets.bottom, keyboard: keyboard)
     // The window's edges, in safe-area coordinates.
     let windowLeft = -insets.leading
     let windowRight = safe.width + insets.trailing
@@ -1242,7 +1239,7 @@ struct PlayerLayout: Equatable {
       }
       out.details = nil
       out.panel = CGRect(x: 0, y: chatTop, width: safe.width, height: max(0, windowBottom - chatTop))
-      out.panelPadding = EdgeInsets(top: 0, leading: 0, bottom: typing > 0 ? typing : max(0, insets.bottom - 20), trailing: 0)
+      out.panelPadding = EdgeInsets(top: 0, leading: 0, bottom: Space.underChat(inset: insets.bottom, keyboard: keyboard), trailing: 0)
       out.landscape = false
       out.controls = EdgeInsets(
         top: max(0, -out.video.minY) + 2, leading: max(0, -out.video.minX), bottom: 2,

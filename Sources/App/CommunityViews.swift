@@ -96,7 +96,7 @@ final class CommunityModel: ObservableObject {
       await refreshPoints()
       return true
     } catch {
-      notice = error.localizedDescription
+      notice = error.plain
       ActivityLog.shared.add("Channel points: \"\(reward.title)\" on \(channel.name) not redeemed (\(error.localizedDescription))")
       return false
     }
@@ -136,7 +136,7 @@ final class CommunityModel: ObservableObject {
       ActivityLog.shared.add("Poll on \(channel.name): voted \"\(choice.title)\"")
       await refreshPoll()
     } catch {
-      notice = error.localizedDescription
+      notice = error.plain
       ActivityLog.shared.add("Poll on \(channel.name): vote not counted (\(error.localizedDescription))")
     }
   }
@@ -172,7 +172,7 @@ final class CommunityModel: ObservableObject {
       ActivityLog.shared.add("Prediction on \(channel.name): \(amount) points on \"\(outcome.title)\"")
       await refreshPrediction()
     } catch {
-      notice = error.localizedDescription
+      notice = error.plain
       ActivityLog.shared.add("Prediction on \(channel.name): not placed (\(error.localizedDescription))")
     }
   }
@@ -298,7 +298,12 @@ struct RewardsSheet: View {
           Section {
             // (The button under it when they don't fit side by side: at large text sizes the number
             // itself broke in two.)
-            let balance = Label("\(points.balance ?? 0) \(points.name)", systemImage: "circle.hexagongrid.fill").font(.headline)
+            // (Not a Label: in a list, held to one line, it lost its words, the number with them.)
+            let balance = HStack(spacing: Space.small) {
+              Image(systemName: "circle.hexagongrid.fill").foregroundColor(.accentTeal)
+              Text("\((points.balance ?? 0).formatted()) \(points.name)")
+            }
+            .font(.headline)
             let claim = Button("Claim bonus") { Task { await community.claimBonus() } }.buttonStyle(.borderedProminent)
             if points.claimID == nil {
               balance
@@ -423,6 +428,7 @@ struct RewardsSheet: View {
           .foregroundColor(affordable ? .accentTeal : .secondary)
       }
     }
+    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     .disabled(!affordable || !reward.available || community.busy)
   }
 }
@@ -856,6 +862,8 @@ final class DropsWatcher: ObservableObject {
   }
   @Published private(set) var loading = false
   @Published private(set) var lastChecked: Date?
+  /// Why the campaigns couldn't be asked for, last time (nil: they could).
+  @Published private(set) var failure: String?
   @Published var notice: String?
 
   /// Looks at the campaigns now and then while Kestrel's open (every ten minutes at most) and claims
@@ -882,7 +890,14 @@ final class DropsWatcher: ObservableObject {
     guard TwitchAuth.shared.session != nil else { return }
     loading = true
     defer { loading = false }
-    guard var fresh = try? await TwitchAPI.shared.dropCampaigns() else { return }
+    var fresh: [DropCampaign]
+    do {
+      fresh = try await TwitchAPI.shared.dropCampaigns()
+      failure = nil
+    } catch {
+      if !error.isCancellation { failure = error.plain }
+      return
+    }
     if let dashboard = try? await TwitchAPI.shared.dropDashboard() {
       available = dashboard
       await noteNewCampaigns(dashboard)
@@ -923,7 +938,7 @@ final class DropsWatcher: ObservableObject {
       return true
     } catch {
       ActivityLog.shared.add("Drops: \(drop.reward) not claimed (\(error.localizedDescription))")
-      notice = error.localizedDescription
+      notice = error.plain
       return false
     }
   }
@@ -978,7 +993,8 @@ struct DropsView: View {
           if watcher.loading {
             ProgressView().frame(maxWidth: .infinity)
           } else {
-            Text("No drop campaigns running right now.").foregroundColor(.secondary)
+            // (Not known isn't none.)
+            Text(watcher.failure.map { "Couldn't check the drop campaigns. \($0)" } ?? "No drop campaigns running right now.").foregroundColor(.secondary)
           }
         }
       }
@@ -1371,7 +1387,7 @@ struct DropFarmSection: View {
       Text("Farming")
     } footer: {
       Text(
-        "Turn on Farm beside the campaigns you want. Kestrel takes the picked one ending soonest that has drops left to earn, finds a live channel it counts on, and watches it in the background with your account, the way Twitch counts watching, without playing any video (a few kilobytes every 20 seconds). It moves on when the channel goes offline or the drops stop counting, and claims each drop as it's earned. It runs while Kestrel's open, and with the phone locked when Run in the background is on (Recordings)\(auto.runInBackground ? "" : ": it's off now"). Twitch's rules are against automated watching: farming carries some risk to your account."
+        "Turn on Farm beside the campaigns you want. Kestrel takes the picked one ending soonest that has drops left to earn, finds a live channel it counts on, and watches it in the background with your account, the way Twitch counts watching, without playing any video (a few kilobytes every 20 seconds). It moves on when the channel goes offline or the drops stop counting, and claims each drop as it's earned. It runs while Kestrel's open, and with the \(Mac.deviceName) locked when Keep going in the background is on (Recordings)\(auto.runInBackground ? "" : ": it's off now"). Twitch's rules are against automated watching: farming carries some risk to your account."
       )
     }
   }
