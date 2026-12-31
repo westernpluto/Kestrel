@@ -242,7 +242,7 @@ struct PointsButton: View {
             .font(.system(size: 15, weight: .semibold))
             .foregroundColor(balance == nil ? .purple : bonus ? .yellow : .accentTeal)
             .frame(width: 36, height: 36)
-            .background(Color.white.opacity(0.08), in: Circle())
+            .background(Color.field, in: Circle())
             .overlay(alignment: .topTrailing) {
               if earning, balance != nil {
                 Circle().fill(Color.purple).frame(width: 9, height: 9).offset(x: -1, y: 1)
@@ -520,7 +520,7 @@ private struct BannerHeader<Left: View>: View {
       Spacer(minLength: 0)
       left.fixedSize()
       BannerButton(systemImage: expanded ? "chevron.up" : "chevron.down", label: expanded ? "Show less" : "Show more") {
-        withAnimation(.easeInOut(duration: 0.2)) { toggle() }
+        withAnimation(Motion.small) { toggle() }
       }
       // (Its ✕ in line with the choices' edge under it.)
       BannerButton(systemImage: "xmark", label: "Close", action: close).padding(.trailing, -Space.small)
@@ -1053,7 +1053,7 @@ struct CampaignRow: View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: Space.edge) {
         Button {
-          withAnimation(.easeInOut(duration: 0.2)) { open.toggle() }
+          withAnimation(Motion.small) { open.toggle() }
         } label: {
           HStack(spacing: Space.edge) {
             RemoteImage(url: item.imageURL.flatMap(URL.init(string:)), contentMode: .fit)

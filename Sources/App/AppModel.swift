@@ -481,12 +481,12 @@ final class AppModel: ObservableObject {
 
   @MainActor
   func closeMultiview() {
-    // Off the screen first, the streams stopped just after: stopping six players in the same
-    // moment held up the close.
+    // Silent at once and off the screen, the streams stopped once it's gone: stopping them in the same
+    // moment held up the close and blanked their pictures first.
     let session = multiview
     multiview = nil
     multiviewMinimized = false
-    DispatchQueue.main.async { session?.stopAll() }
+    session?.stopAfterFade()
   }
   /// The player is shrunk into the mini player above the tab bar.
   @Published var playerMinimized = false

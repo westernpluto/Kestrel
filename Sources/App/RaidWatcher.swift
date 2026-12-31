@@ -233,7 +233,7 @@ struct RaidBanner: View {
   var body: some View {
     if let event = raids.pending, !raids.declined {
       banner(event, title: "Raiding \(event.targetDisplayName)", countdown: true) {
-        Button("Stay") { withAnimation { raids.stay() } }
+        Button("Stay") { withAnimation(Motion.small) { raids.stay() } }
           .buttonStyle(RaidButtonStyle(prominent: false))
         Button("Go now") { raids.goNow() }
           .buttonStyle(RaidButtonStyle(prominent: true))
@@ -243,7 +243,7 @@ struct RaidBanner: View {
         Button("Watch") { raids.goNow() }
           .buttonStyle(RaidButtonStyle(prominent: true))
         Button {
-          withAnimation { raids.dismiss() }
+          withAnimation(Motion.small) { raids.dismiss() }
         } label: {
           Image(systemName: "xmark").font(.system(size: 13, weight: .bold))
         }

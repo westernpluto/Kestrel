@@ -497,7 +497,7 @@ final class PlayerModel: ObservableObject {
         start = resume
         resumedAt = resume
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-          withAnimation(.easeOut(duration: 0.3)) { self?.resumedAt = nil }
+          withAnimation(Motion.fade) { self?.resumedAt = nil }
         }
       }
       position = start
@@ -1013,6 +1013,17 @@ final class PlayerModel: ObservableObject {
 
   private lazy var awakeKey = "player-\(ObjectIdentifier(self).hashValue)"
 
+  /// Silent at once, and stopped once its picture has had time to fade: stopped straight away, it went black
+  /// with a spinner on it first.
+  func stopAfterFade() {
+    guard !stopped else { return }
+    kestrel?.setMuted(true)
+    player.isMuted = true
+    rewindPlayer.isMuted = true
+    // (Holding on to itself: it stops whatever becomes of the screen it was on.)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.stop() }
+  }
+
   func stop() {
     ScreenAwake.set(awakeKey, false)
     guard !stopped else { return }
@@ -1155,7 +1166,7 @@ final class PlayerModel: ObservableObject {
     if rewindLinger, let since = lingerSince {
       // Live is playing again (or it's taking too long): let the VOD's picture go.
       if (!isBuffering && phase == .playing && now.timeIntervalSince(since) > 0.3) || now.timeIntervalSince(since) > 8 {
-        withAnimation(.easeInOut(duration: 0.2)) { endRewindLinger() }
+        withAnimation(Motion.fade) { endRewindLinger() }
       }
     } else if rewindPlayer.currentItem != nil, !scrubSeeking, scrubTarget == nil, let idle = rewindIdleSince,
       now.timeIntervalSince(idle) > 180
@@ -1513,7 +1524,7 @@ final class PlayerModel: ObservableObject {
   /// The live stream is playing again after a rewind: hand over from the VOD at once.
   func liveResumed() {
     guard rewindLinger, !isRewinding else { return }
-    withAnimation(.easeInOut(duration: 0.2)) { endRewindLinger() }
+    withAnimation(Motion.fade) { endRewindLinger() }
   }
 
   /// The seek bar was touched: get the VOD ready before it's needed.

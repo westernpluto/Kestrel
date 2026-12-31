@@ -413,6 +413,12 @@ final class MultiviewModel: ObservableObject, Identifiable {
     }
   }
 
+  func stopAfterFade() {
+    startTask?.cancel()
+    for tile in tiles { tile.player.stopAfterFade() }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.stopAll() }
+  }
+
   func stopAll() {
     startTask?.cancel()
     stopPictureInPicture()
@@ -472,7 +478,7 @@ struct MultiviewScreen: View {
   /// Pulled down this far (it shrinks toward its corner under the finger, like the player).
   @State private var pull: CGFloat = 0
 
-  private static let spring = Animation.spring(response: 0.4, dampingFraction: 0.86)
+  private static var spring: Animation { Motion.large }
 
   /// On screen only while open: tucked away it's the dock (MultiviewDockSpot) and this view is
   /// gone, the streams carrying on in the model.
@@ -725,7 +731,7 @@ struct MultiviewScreen: View {
         .offset(x: areas.grid.minX, y: areas.grid.minY)
         .opacity(chrome ? 1 : 0)
         .allowsHitTesting(chrome)
-        .animation(.easeInOut(duration: 0.3), value: chrome)
+        .animation(Motion.fade, value: chrome)
     }
     .frame(width: size.width, height: size.height, alignment: .topLeading)
     .animation(Self.spring, value: showChat)
@@ -748,11 +754,11 @@ struct MultiviewScreen: View {
   /// Shows the controls, and hides them again after a few seconds without a touch.
   private func showChrome() {
     hideTask?.cancel()
-    if !chromeVisible { withAnimation(.easeInOut(duration: 0.25)) { chromeVisible = true } }
+    if !chromeVisible { withAnimation(Motion.fade) { chromeVisible = true } }
     hideTask = Task {
       try? await Task.sleep(nanoseconds: 3_500_000_000)
       guard !Task.isCancelled, !picking else { return }
-      withAnimation(.easeInOut(duration: 0.4)) { chromeVisible = false }
+      withAnimation(Motion.fade) { chromeVisible = false }
     }
   }
 
@@ -924,48 +930,47 @@ struct MultiviewScreen: View {
 
   // MARK: Pieces
 
+  /// Tuck away, add, the rest in a menu, close. (Its name and six buttons didn't fit over two pictures on a
+  /// phone: they lay across the streamers' names.)
   private var topBar: some View {
     HStack(spacing: Space.tight) {
       barButton("chevron.down", label: "Tuck multi-view away") { minimize() }
-      Text("Multi-view").font(.headline)
-      Text("\(model.tiles.count)/\(MultiviewModel.maxTiles)").font(.subheadline.monospacedDigit()).foregroundColor(.secondary)
-        .padding(.leading, Space.tight)
       Spacer(minLength: Space.tight)
-      if model.tiles.count > 1 {
-        barButton(
-          focus ? "rectangle.grid.2x2" : "rectangle.inset.topleft.filled",
-          label: focus ? "Equal sizes" : "One big picture"
-        ) {
-          focus.toggle()
-          showChrome()
-        }
-      }
-      if model.chat != nil {
-        barButton(chatShown ? "bubble.left.fill" : "bubble.left", label: chatShown ? "Hide chat" : "Show chat", highlighted: chatShown) {
-          chatShown.toggle()
-          showChrome()
-        }
-      }
-      if AVPictureInPictureController.isPictureInPictureSupported(), model.selectedID != nil {
-        barButton(
-          model.pictureInPictureActive ? "pip.exit" : "pip.enter",
-          label: model.picturesTogether ? "Picture in Picture (all the streams)" : "Picture in Picture (the picked stream)"
-        ) {
-          model.togglePictureInPicture()
-          showChrome()
-        }
-      }
+      if !model.isFull { barButton("plus", label: "Add a stream") { picking = true } }
       Menu {
+        if model.tiles.count > 1 {
+          Button {
+            withAnimation(Self.spring) { focus.toggle() }
+            showChrome()
+          } label: {
+            Label(focus ? "Equal sizes" : "One big picture", systemImage: focus ? "rectangle.grid.2x2" : "rectangle.inset.topleft.filled")
+          }
+        }
+        if model.chat != nil {
+          Button {
+            withAnimation(Self.spring) { chatShown.toggle() }
+            showChrome()
+          } label: {
+            Label(chatShown ? "Hide chat" : "Show chat", systemImage: chatShown ? "bubble.left.fill" : "bubble.left")
+          }
+        }
+        if AVPictureInPictureController.isPictureInPictureSupported(), model.selectedID != nil {
+          Button {
+            model.togglePictureInPicture()
+            showChrome()
+          } label: {
+            Label(
+              model.pictureInPictureActive ? "Leave Picture in Picture" : "Picture in Picture",
+              systemImage: model.pictureInPictureActive ? "pip.exit" : "pip.enter")
+          }
+        }
         SleepTimerMenu(left: sleep.minutesLeft)
       } label: {
-        Image(systemName: sleep.endsAt == nil ? "ellipsis.circle" : "moon.circle.fill")
-          .font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
+        Image(systemName: sleep.endsAt == nil ? "ellipsis" : "moon.fill")
+          .font(.system(size: 18, weight: .bold)).frame(width: 44, height: 44).contentShape(Rectangle())
           .shadow(color: .black.opacity(0.5), radius: 3)
       }
       .accessibilityLabel("More")
-      barButton("plus", label: "Add a stream") { picking = true }
-        .disabled(model.isFull)
-        .opacity(model.isFull ? 0.4 : 1)
       barButton("xmark", label: "Close multi-view") { app.closeMultiview() }
     }
     .padding(Mac.windowButtons)
@@ -975,7 +980,7 @@ struct MultiviewScreen: View {
   private func barButton(_ icon: String, label: String, highlighted: Bool = false, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       Image(systemName: icon)
-        .font(.system(size: 17, weight: .semibold))
+        .font(.system(size: 18, weight: .semibold))
         .foregroundColor(highlighted ? .accentTeal : .white)
         .frame(width: 44, height: 44)
         .contentShape(Rectangle())
@@ -1030,7 +1035,7 @@ struct MultiviewDockSpot: View {
   @ObservedObject var model: MultiviewModel
   @EnvironmentObject private var app: AppModel
 
-  private static let spring = Animation.spring(response: 0.4, dampingFraction: 0.86)
+  private static var spring: Animation { Motion.large }
 
   var body: some View {
     let window = AppWindow.current
@@ -1057,14 +1062,14 @@ struct MultiviewDockSpot: View {
   /// From the dock's own button: at once, fading as it goes (a press, then nothing for a moment,
   /// felt like the tap hadn't taken).
   private func closeNow() {
-    withAnimation(.easeOut(duration: 0.25)) { app.closeMultiview() }
+    withAnimation(Motion.large) { app.closeMultiview() }
   }
 
   private func close() {
     // After the hold menu has gone (closed from inside it, the dock just vanished): it fades and
     // shrinks away.
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-      withAnimation(.easeInOut(duration: 0.3)) { app.closeMultiview() }
+      withAnimation(Motion.large) { app.closeMultiview() }
     }
   }
 }
@@ -1159,7 +1164,7 @@ struct MultiviewDock: View {
             Haptics.tap()
             open()
           } else {
-            animate(.spring(response: 0.32, dampingFraction: 0.9), { pull.progress = 0 }, then: {
+            animate(Motion.small, { pull.progress = 0 }, then: {
               if pull.progress == 0 { pull.progress = nil }
             }, fallback: 0.35)
           }
@@ -1169,7 +1174,7 @@ struct MultiviewDock: View {
       Button(action: open) { Label(model.running ? "Open multi-view" : "Watch them together", systemImage: "rectangle.split.2x2") }
       ForEach(model.tiles) { tile in
         Button(role: .destructive) {
-          withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { model.remove(tile.id) }
+          withAnimation(Motion.small) { model.remove(tile.id) }
           if model.tiles.isEmpty { close() }
         } label: {
           Label("Remove \(tile.channel.name)", systemImage: "minus.circle")
@@ -1177,7 +1182,7 @@ struct MultiviewDock: View {
       }
       Button(role: .destructive, action: close) { Label("Close multi-view", systemImage: "xmark") }
     }
-    .animation(.spring(response: 0.35, dampingFraction: 0.85), value: model.tiles.map(\.id))
+    .animation(Motion.small, value: model.tiles.map(\.id))
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Multi-view: \(model.tiles.map(\.channel.name).joined(separator: ", "))")
     .accessibilityHint(model.running ? "Opens multi-view" : "Starts watching them together")
@@ -1214,7 +1219,7 @@ private struct DockAvatar: View {
         }
       }
       .scaleEffect(sounding ? 1.04 : 1)
-      .animation(.spring(response: 0.3, dampingFraction: 0.7), value: sounding)
+      .animation(Motion.small, value: sounding)
   }
 }
 
@@ -1353,21 +1358,11 @@ struct MultiviewTileFace: View {
           .transition(.opacity)
       }
     }
-    .overlay(alignment: .topLeading) {
+    // (At the bottom, clear of the bar over the top pictures.)
+    .overlay(alignment: .bottomLeading) {
       nameTag.padding(Space.small)
         .opacity(chrome ? 1 : 0)
         .allowsHitTesting(chrome)
-    }
-    .overlay(alignment: .bottomLeading) {
-      if heard, chrome, let latency = player.latency {
-        Label(String(format: "%.1fs", latency), systemImage: "stopwatch")
-          .font(.caption2.monospacedDigit())
-          .labelStyle(StatLabelStyle())
-          .padding(.horizontal, Space.small).padding(.vertical, Space.tight)
-          .background(.black.opacity(0.55), in: Capsule())
-          .padding(Space.small)
-          .transition(.opacity)
-      }
     }
     .overlay {
       Rectangle()
@@ -1376,7 +1371,7 @@ struct MultiviewTileFace: View {
         )
         .allowsHitTesting(false)
     }
-    .animation(.easeInOut(duration: 0.3), value: chrome)
+    .animation(Motion.fade, value: chrome)
     .clipped()
     .contentShape(Rectangle())
     .onTapGesture(count: 2, perform: makeMain)

@@ -162,6 +162,30 @@ enum ScreenTour {
           .environmentObject(app).environmentObject(FavoritesStore.shared).environmentObject(AppSettings.shared)
           .preferredColorScheme(.dark).tint(.accentTeal))
       AppWindow.current?.rootViewController?.present(host, animated: false)
+    case "motion":
+      // Every large movement, one after the other, 2 seconds apart, to film (each noted as it starts).
+      app.tab = .browse
+      guard let streams = try? await TwitchAPI.shared.topStreams(first: 5).items, let top = streams.first else { return }
+      func step(_ name: String, _ seconds: Double = 2, _ act: () -> Void) async {
+        print("MOTION \(Date().timeIntervalSince1970) \(name)")
+        fflush(stdout)
+        act()
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+      }
+      try? await Task.sleep(nanoseconds: 2_000_000_000)
+      await step("categories") { NotificationCenter.default.post(name: showCategories, object: nil) }
+      await step("live") { NotificationCenter.default.post(name: showCategories, object: nil) }
+      await step("channel") { app.push(.channel(top.channel)) }
+      await step("player", 6) { app.playing = .live(top.channel) }
+      await step("emotes-up") { NotificationCenter.default.post(name: openEmotes, object: nil) }
+      await step("emotes-down") { EmotePickerArea.close() }
+      await step("mini") { withAnimation(PlayerScreen.spring) { app.playerMinimized = true } }
+      await step("expand") { withAnimation(PlayerScreen.spring) { app.playerMinimized = false } }
+      await step("close") { app.playing = nil }
+      await step("multiview", 5) { app.openMultiview(streams.prefix(4).map(\.channel)) }
+      await step("dock") { app.multiviewMinimized = true }
+      await step("undock") { app.multiviewMinimized = false }
+      await step("end") { app.closeMultiview() }
     case "channel", "player", "player-stats", "player-landscape", "player-controls", "player-controls-landscape", "player-ad", "mini", "emotes", "emotes-scroll", "emotes-scroll-back",
       "emotes-pick-scroll":
       // (With the video stats on: what the picture enhancer is doing shows.)

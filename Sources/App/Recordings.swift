@@ -757,7 +757,7 @@ struct RecordingPlayerScreen: View {
           .opacity(controlsShown ? 1 : 0)
           .allowsHitTesting(controlsShown)
           .accessibilityHidden(!controlsShown)
-          .animation(.easeInOut(duration: 0.22), value: controlsShown)
+          .animation(Motion.fade, value: controlsShown)
         if skipped != 0 { SkipFlash(seconds: skipped).transition(.opacity) }
         if playback.isFast {
           Label("2×", systemImage: "forward.fill")
@@ -772,7 +772,7 @@ struct RecordingPlayerScreen: View {
         PlayerKeys(
           canSkip: { true }, playPause: playback.togglePause, skip: playback.skip,
           mute: { playback.player.isMuted.toggle() },
-          fullScreen: { withAnimation(.easeInOut(duration: 0.25)) { fill.toggle() } }, leave: { dismiss() })
+          fullScreen: { withAnimation(Motion.small) { fill.toggle() } }, leave: { dismiss() })
         if let skipNotice {
           Label(skipNotice, systemImage: "forward.end.fill")
             .font(.footnote.weight(.semibold))
@@ -785,9 +785,9 @@ struct RecordingPlayerScreen: View {
             .allowsHitTesting(false)
         }
       }
-      .animation(.easeInOut(duration: 0.25), value: skipNotice)
-      .animation(.easeInOut(duration: 0.15), value: skipped)
-      .animation(.easeInOut(duration: 0.15), value: playback.isFast)
+      .animation(Motion.fade, value: skipNotice)
+      .animation(Motion.fade, value: skipped)
+      .animation(Motion.fade, value: playback.isFast)
     }
     .onChange(of: holding) { down in
       if !down, playback.isFast { lastHold = Date() }
@@ -989,7 +989,7 @@ struct RecordingPlayerScreen: View {
           .equatable()
         }
         Button {
-          withAnimation(.easeInOut(duration: 0.25)) { fill.toggle() }
+          withAnimation(Motion.small) { fill.toggle() }
           scheduleHide()
         } label: {
           Image(systemName: fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
@@ -1043,7 +1043,7 @@ struct RecordingPlayerScreen: View {
 
   private func doubleTap(_ across: CGFloat) {
     if side(across) != 0 { return skip(side(across)) }
-    withAnimation(.easeInOut(duration: 0.25)) { fill.toggle() }
+    withAnimation(Motion.small) { fill.toggle() }
   }
 
   private func toggleControls() {

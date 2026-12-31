@@ -424,25 +424,27 @@ struct ActivityLogView: View {
           Text(entry.message).font(.footnote)
         }
       }
+      if !model.entries.isEmpty {
+        Section { Button("Clear log", role: .destructive) { ActivityLog.shared.clear() } }
+      }
     }
     .settingsPage()
     .navigationTitle("Activity log")
     .navigationBarTitleDisplayMode(.inline)
     .toolbar {
-      ToolbarItemGroup(placement: .navigationBarTrailing) {
+      ToolbarItem(placement: .navigationBarTrailing) {
         Button {
           UIPasteboard.general.string = model.entries.reversed()
             .map { "\(Self.formatter.string(from: $0.date))  \($0.message)" }.joined(separator: "\n")
           UINotificationFeedbackGenerator().notificationOccurred(.success)
-          withAnimation(.easeInOut(duration: 0.2)) { copied = true }
-          DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { withAnimation(.easeInOut(duration: 0.2)) { copied = false } }
+          withAnimation(Motion.fade) { copied = true }
+          DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { withAnimation(Motion.fade) { copied = false } }
         } label: {
           Image(systemName: copied ? "checkmark" : "doc.on.doc")
         }
         .disabled(model.entries.isEmpty)
+        .tint(.white)
         .accessibilityLabel(copied ? "Copied" : "Copy log")
-        Button("Clear") { ActivityLog.shared.clear() }
-          .disabled(model.entries.isEmpty)
       }
     }
   }

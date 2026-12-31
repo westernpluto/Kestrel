@@ -132,7 +132,7 @@ struct FeedList<Content: View>: View {
             foldGap = gap
           }
           .onChange(of: proxy.size.width) { newWidth in width = newWidth }
-          .onChange(of: gap) { newGap in withAnimation(.easeInOut(duration: 0.25)) { foldGap = newGap } }
+          .onChange(of: gap) { newGap in withAnimation(Motion.large) { foldGap = newGap } }
       }
     )
   }
@@ -328,6 +328,7 @@ struct HoldMenuTile<Content: View>: UIViewRepresentable {
 
   func updateUIView(_ view: HoldMenuHostView, context: Context) {
     view.host.rootView = hosted
+    view.setNeedsLayout()
     view.menu = menu
     view.cornerRadius = cornerRadius
   }
@@ -336,8 +337,7 @@ struct HoldMenuTile<Content: View>: UIViewRepresentable {
     // (Asked for its ideal size, it answers for the width it has, or a card's usual width.)
     let proposed = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     let width = proposed ?? (view.bounds.width > 0 ? view.bounds.width : 320)
-    let size = view.host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
-    return CGSize(width: width, height: size.height.rounded(.up))
+    return view.fit(width: width)
   }
 }
 
@@ -353,16 +353,27 @@ final class HoldMenuHostView: UIView, UIContextMenuInteractionDelegate {
     backgroundColor = .clear
     host.view.backgroundColor = .clear
     if #available(iOS 16.4, *) { host.safeAreaRegions = [] }
-    host.view.translatesAutoresizingMaskIntoConstraints = false
     addSubview(host.view)
-    NSLayoutConstraint.activate([
-      host.view.leadingAnchor.constraint(equalTo: leadingAnchor), host.view.trailingAnchor.constraint(equalTo: trailingAnchor),
-      host.view.topAnchor.constraint(equalTo: topAnchor), host.view.bottomAnchor.constraint(equalTo: bottomAnchor),
-    ])
     addInteraction(UIContextMenuInteraction(delegate: self))
   }
 
   required init?(coder: NSCoder) { fatalError() }
+
+  /// What the content came to at the width it was last measured for.
+  private var measured = CGSize.zero
+
+  func fit(width: CGFloat) -> CGSize {
+    measured = CGSize(width: width, height: host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height.rounded(.up))
+    return measured
+  }
+
+  /// At the top, as tall as it is. (Filling this view, it was centred in it: measured a hair narrower than it
+  /// was then shown, a title took a line less, and the whole tile sat lower than its neighbours.)
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    if abs(measured.width - bounds.width) > 0.01 { _ = fit(width: bounds.width) }
+    host.view.frame = CGRect(x: 0, y: 0, width: bounds.width, height: measured.height)
+  }
 
   /// Where the finger is: the menu opens from there, with nothing lifted out (the whole card used
   /// to come up on a see-through background, moved into view if it was partly off screen).
@@ -484,7 +495,7 @@ struct MultiviewQuickAdd: View {
       Button {
         guard !added else { return }
         Haptics.tap()
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { app.addToMultiview(channel) }
+        withAnimation(Motion.small) { app.addToMultiview(channel) }
       } label: {
         Image(systemName: added ? "checkmark" : "plus")
           .font(.system(size: compact ? 12 : 14, weight: .bold))
@@ -583,7 +594,7 @@ struct ScrolledTitle: ViewModifier {
     // (On an iPad and a Mac the sections have the middle of the bar, and a title went in a second bar under
     // it: an empty band over the page's own heading.)
     if #available(iOS 18, *), Self.sectionsOnTop(sizeClass) {
-      content.navigationTitle(title).navigationBarTitleDisplayMode(.inline).toolbar(removing: .title)
+      content.untitled(title)
     } else {
       content
         .navigationTitle(title)
@@ -592,7 +603,7 @@ struct ScrolledTitle: ViewModifier {
           ToolbarItem(placement: .principal) {
             Text(title).font(.headline).lineLimit(1)
               .opacity(shown ? 1 : 0)
-              .animation(.easeInOut(duration: 0.2), value: shown)
+              .animation(Motion.fade, value: shown)
               .accessibilityHidden(!shown)
           }
         }
@@ -869,7 +880,7 @@ struct FollowButton: View {
   var body: some View {
     Button {
       if account.session == nil {
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.6)) { favorites.toggle(channel) }
+        withAnimation(Motion.small) { favorites.toggle(channel) }
       } else if hearted {
         confirming = true
       } else {
@@ -878,13 +889,13 @@ struct FollowButton: View {
     } label: {
       if pill {
         PillLabel(title: hearted ? "Following" : "Follow", systemImage: hearted ? "heart.fill" : "heart", filled: !hearted, tint: .white)
-          .animation(.easeInOut(duration: 0.2), value: hearted)
+          .animation(Motion.small, value: hearted)
       } else {
         Image(systemName: hearted ? "heart.fill" : "heart")
           .font(font)
           .foregroundColor(hearted ? .liveRed : tint)
           .scaleEffect(hearted ? 1.1 : 1)
-          .animation(.spring(response: 0.3, dampingFraction: 0.6), value: hearted)
+          .animation(Motion.small, value: hearted)
           .frame(minWidth: 44, minHeight: 44)
           .contentShape(Rectangle())
       }

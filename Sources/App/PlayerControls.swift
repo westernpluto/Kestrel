@@ -93,7 +93,7 @@ struct PlayerVideoArea: View {
 
   private func setChatMode(_ mode: ChatMode) {
     guard mode != chatMode else { return }
-    withAnimation(.easeInOut(duration: 0.2)) {
+    withAnimation(Motion.fade) {
       switch mode {
       case .beside, .over:
         if !largeWindow { setLayoutToggle(mode == .over) }
@@ -113,7 +113,7 @@ struct PlayerVideoArea: View {
         surface
       }
       .padding(model.fillsScreen ? EdgeInsets() : pictureInsets)
-      .animation(.easeInOut(duration: 0.25), value: model.fillsScreen)
+      .animation(Motion.small, value: model.fillsScreen)
       // Gestures live on this layer, under everything that can be tapped.
       Color.black.opacity(0.001)
         .contentShape(Rectangle())
@@ -141,8 +141,8 @@ struct PlayerVideoArea: View {
         .onReceive(NotificationCenter.default.publisher(for: ScreenTour.showAd)) { _ in
           (model.adState, model.adsUntil, model.coveringAd) = (.covering, Date().addingTimeInterval(24), true)
         }
-        .animation(.easeInOut(duration: 0.25), value: model.phase)
-        .animation(.easeInOut(duration: 0.2), value: model.coveringAd)
+        .animation(Motion.fade, value: model.phase)
+        .animation(Motion.fade, value: model.coveringAd)
       if overlayAvailable, chatOverlay, chromeVisible, let chat {
         ChatOverlay(
           chat: chat, clearance: controlInsets, pictureInsets: pictureInsets, fill: model.fillsScreen,
@@ -216,7 +216,7 @@ struct PlayerVideoArea: View {
           .padding(.bottom, controlInsets.bottom + (controlsShown ? 78 : 10))
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
           .transition(.opacity.combined(with: .move(edge: .bottom)))
-          .animation(.easeInOut(duration: 0.2), value: controlsShown)
+          .animation(Motion.fade, value: controlsShown)
       }
       if let part = model.currentMutedPart, chromeVisible, model.phase == .playing {
         skipMutedNotice(part)
@@ -224,13 +224,13 @@ struct PlayerVideoArea: View {
           .padding(.bottom, controlInsets.bottom + (controlsShown ? 78 : 10))
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
           .transition(.opacity.combined(with: .move(edge: .bottom)))
-          .animation(.easeInOut(duration: 0.2), value: controlsShown)
+          .animation(Motion.fade, value: controlsShown)
       }
     }
     .clipped()
-    .animation(.easeInOut(duration: 0.15), value: skipped)
-    .animation(.easeInOut(duration: 0.15), value: model.isFast)
-    .animation(.easeInOut(duration: 0.15), value: model.volumeShown == nil)
+    .animation(Motion.fade, value: skipped)
+    .animation(Motion.fade, value: model.isFast)
+    .animation(Motion.fade, value: model.volumeShown == nil)
     // A mouse or trackpad (a Mac, an iPad with one): moving it brings the controls up, as on any desktop
     // player; off the video, they go.
     .onContinuousHover { phase in
@@ -255,7 +255,7 @@ struct PlayerVideoArea: View {
     }
     // (Out of full screen, or the stream ended: nothing left to pick over.)
     .onChange(of: trayAvailable) { if !$0 { trayOpen = false } }
-    .animation(.easeInOut(duration: 0.25), value: model.currentMutedPart)
+    .animation(Motion.fade, value: model.currentMutedPart)
     .onAppear { scheduleHide(after: 3.5) }
     // A pull the system took over (Notification Center, Control Center) never ends: start the next
     // one afresh (the player itself springs back: see PlayerScreen).
@@ -282,7 +282,7 @@ struct PlayerVideoArea: View {
   private var trayAvailable: Bool { landscape && model.isLive }
 
   private func setTray(_ open: Bool) {
-    withAnimation(.spring(response: 0.35, dampingFraction: 0.88)) { trayOpen = open }
+    withAnimation(Motion.large) { trayOpen = open }
     if open {
       hideTask?.cancel()
       controlsVisible = false
@@ -329,7 +329,7 @@ struct PlayerVideoArea: View {
   private var poster: some View {
     CachedImage(url: posterURL, maxPixels: 960, contentMode: .scaleAspectFit, placeholder: nil)
       .opacity(model.phase == .loading ? 0.5 : 0)
-      .animation(.easeOut(duration: 0.35), value: model.phase)
+      .animation(Motion.fade, value: model.phase)
       .allowsHitTesting(false)
   }
 
@@ -359,7 +359,7 @@ struct PlayerVideoArea: View {
       if model.rewind != nil {
         ApplePlayerSurface(model: model, role: .rewind, fill: fill)
           .opacity((model.isRewinding || model.rewindLinger) && model.rewindShowing ? 1 : 0)
-          .animation(.easeInOut(duration: 0.25), value: model.rewindShowing)
+          .animation(Motion.fade, value: model.rewindShowing)
       }
       // The picture cleaned up and enlarged, over the regular one (see VideoUpscaler). Not in the
       // mini player (too small to tell) or with sound only.
@@ -368,7 +368,7 @@ struct PlayerVideoArea: View {
       }
     }
     .opacity(model.phase == .playing ? 1 : 0)
-    .animation(.easeIn(duration: 0.3), value: model.phase)
+    .animation(Motion.fade, value: model.phase)
     .allowsHitTesting(false)
   }
 
@@ -408,7 +408,7 @@ struct PlayerVideoArea: View {
               .transition(.opacity)
           }
         }
-        .animation(.easeInOut(duration: 0.25), value: model.waitingForStream)
+        .animation(Motion.fade, value: model.waitingForStream)
         .allowsHitTesting(false)
       }
     }
@@ -487,8 +487,8 @@ struct PlayerVideoArea: View {
       .onChanged { _ in lastPinch = Date() }
       .onEnded { scale in
         lastPinch = Date()
-        if scale > 1.08 { withAnimation(.easeInOut(duration: 0.25)) { model.setFill(true) } }
-        if scale < 0.92 { withAnimation(.easeInOut(duration: 0.25)) { model.setFill(false) } }
+        if scale > 1.08 { withAnimation(Motion.small) { model.setFill(true) } }
+        if scale < 0.92 { withAnimation(Motion.small) { model.setFill(false) } }
       }
   }
 
@@ -531,7 +531,7 @@ struct PlayerVideoArea: View {
     if trayOpen { return setTray(false) }
     if side(across) != 0 { return skip(side(across)) }
     if landscape {
-      withAnimation(.easeInOut(duration: 0.25)) { model.setFill(!model.fillsScreen) }
+      withAnimation(Motion.small) { model.setFill(!model.fillsScreen) }
     } else {
       enterFullScreen()
     }
@@ -667,7 +667,7 @@ struct PlayerControls: View {
           }
         }
         .padding(insets)
-        .animation(.easeInOut(duration: 0.15), value: scrubbing)
+        .animation(Motion.fade, value: scrubbing)
         if !scrubbing {
           // Centred on the picture, not the area around it.
           transport.padding(pictureInsets)
@@ -685,10 +685,10 @@ struct PlayerControls: View {
           .allowsHitTesting(false)
       }
     }
-    .animation(.easeInOut(duration: 0.2), value: hint)
+    .animation(Motion.fade, value: hint)
     .foregroundColor(.white)
     .opacity(visible ? 1 : 0)
-    .animation(.easeInOut(duration: 0.22), value: visible)
+    .animation(Motion.fade, value: visible)
     .allowsHitTesting(visible)
     .accessibilityHidden(!visible)
     // (Two rows of buttons on a small picture: past this the text pushed them off it.)
@@ -757,11 +757,8 @@ struct PlayerControls: View {
         .accessibilityHint("Opens the channel")
       }
       Spacer(minLength: 8)
-      if model.isLive, !model.isRewinding, let channel = model.channel, !channel.login.isEmpty {
-        // This stream and others at once.
-        button("rectangle.split.2x2", label: "Multi-view: watch with other streams") { app.openMultiview([channel]) }
-      }
-      if model.isRecorded {
+      // (Only once it's not the usual: it's in the menu.)
+      if model.isRecorded, model.speed != 1 {
         SpeedMenu(speed: model.speed, pick: { [model] in model.setSpeed($0) }, opened: { [interacted] in interacted(12) }).equatable()
       }
       // UIKit's AirPlay button takes touches whatever SwiftUI says: only there while the controls
@@ -777,23 +774,24 @@ struct PlayerControls: View {
           model.togglePictureInPicture()
         }
       }
-      if model.menuQualities.count > 1 {
-        QualityMenu(
-          qualities: model.menuQualities, selected: model.menuSelectedQuality,
-          select: { [model] in model.selectQuality($0) }, opened: { [interacted] in interacted(12) }
-        )
-        .equatable()
-      }
       PlayerMoreMenu(
         sleepIn: sleep.minutesLeft,
         // (Only Kestrel's player can: Apple's plays past broadcasts.)
         evensOut: model.kestrelEngine == nil || model.isRewinding ? nil : settings.audioCompressor,
         showsStats: settings.showVideoStats,
         setEvensOut: { [settings] in settings.audioCompressor = $0 }, setStats: { [settings] in settings.showVideoStats = $0 },
-        share: { [model] in TwitchLink.share(model.link) }, said: { show($0) }, opened: { [interacted] in interacted(12) }
+        share: { [model] in TwitchLink.share(model.link) }, said: { show($0) }, opened: { [interacted] in interacted(12) },
+        qualities: model.menuQualities, quality: model.menuSelectedQuality, setQuality: { [model] in model.selectQuality($0) },
+        speed: model.isRecorded ? model.speed : nil, setSpeed: { [model] in model.setSpeed($0) }, multiview: multiview
       )
       .equatable()
     }
+  }
+
+  /// This stream and others at once.
+  private var multiview: (() -> Void)? {
+    guard model.isLive, !model.isRewinding, let channel = model.channel, !channel.login.isEmpty else { return nil }
+    return { [app] in app.openMultiview([channel]) }
   }
 
   private var title: String {
@@ -969,7 +967,7 @@ struct PlayerControls: View {
             .font(.caption.monospacedDigit()).foregroundColor(.white.opacity(0.85))
         }
       }
-      .animation(.easeInOut(duration: 0.2), value: atLiveEdge)
+      .animation(Motion.fade, value: atLiveEdge)
       // (The badge alone was 18 points tall: easy to miss.)
       .frame(minWidth: 44, minHeight: 44, alignment: .leading)
       .contentShape(Rectangle())
@@ -1170,7 +1168,7 @@ struct SeekBar: View {
       }
       .frame(width: width, height: geometry.size.height)
       .animation(active || reduceMotion ? nil : .linear(duration: 0.5), value: position)
-      .animation(.spring(response: 0.25, dampingFraction: 0.8), value: active)
+      .animation(Motion.small, value: active)
       .contentShape(Rectangle())
       .gesture(
         DragGesture(minimumDistance: 0)
@@ -1600,7 +1598,7 @@ private struct MoreInCategory: View {
         }
       }
     }
-    .animation(.easeOut(duration: 0.25), value: streams.isEmpty)
+    .animation(Motion.fade, value: streams.isEmpty)
     .task {
       // (After the stream itself has started: it has the connection to itself until then.)
       try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -1629,7 +1627,7 @@ private struct MoreVideos: View {
         }
       }
     }
-    .animation(.easeOut(duration: 0.25), value: videos.isEmpty)
+    .animation(Motion.fade, value: videos.isEmpty)
     .task {
       // (After the video itself has started: it has the connection to itself until then.)
       try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -1784,41 +1782,6 @@ enum ChatMode: Hashable {
     case .floating: return "text.bubble"
     case .off: return "eye.slash"
     }
-  }
-}
-
-/// The stream's qualities, on the button itself which one plays. (Built from plain values so it only
-/// redraws when those change: rebuilt with every twice-a-second stats update while open, its text
-/// flickered.)
-struct QualityMenu: View, Equatable {
-  var qualities: [PlayerModel.Quality]
-  var selected: Int?
-  var select: (PlayerModel.Quality) -> Void
-  var opened: () -> Void
-
-  static func == (a: Self, b: Self) -> Bool { a.qualities == b.qualities && a.selected == b.selected }
-
-  /// "Auto", "1080p60": as short as it says it all.
-  private var label: String {
-    let name = qualities.first { $0.id == selected }?.label ?? "Auto"
-    if name.hasPrefix("Auto") { return "Auto" }
-    return name == "Audio only" ? "Audio" : String(name.prefix { $0 != " " })
-  }
-
-  var body: some View {
-    Menu {
-      Picker("Quality", selection: Binding(get: { selected }, set: { id in
-        if let quality = qualities.first(where: { $0.id == id }) { select(quality) }
-      })) {
-        // (Auto first: it's what most want, and it was at the far end.)
-        ForEach(qualities.filter { $0.id == nil } + qualities.filter { $0.id != nil }) { Text($0.label).tag($0.id) }
-      }
-    } label: {
-      MenuPill(text: label)
-    }
-    .accessibilityLabel("Quality")
-    .accessibilityValue(label)
-    .simultaneousGesture(TapGesture().onEnded { opened() })
   }
 }
 

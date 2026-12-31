@@ -110,12 +110,14 @@ struct SleepTimerMenu: View {
         }
       }
     } label: {
-      Label(left.map { "Sleep timer · \($0) min left" } ?? "Sleep timer", systemImage: left == nil ? "moon" : "moon.fill")
+      Label("Sleep timer", systemImage: left == nil ? "moon" : "moon.fill")
+      if let left { Text("\(left) min left") }
     }
   }
 }
 
-/// What's used now and then, in one place. (Built from plain values: see `QualityMenu`.)
+/// What's used now and then, in one place, each saying what it's set to. (Built from plain values, so it only
+/// redraws when those change: rebuilt with every twice-a-second stats update while open, its text flickered.)
 struct PlayerMoreMenu: View, Equatable {
   /// Minutes until the sleep timer pauses (nil: off).
   var sleepIn: Int?
@@ -130,12 +132,53 @@ struct PlayerMoreMenu: View, Equatable {
   var said: (String) -> Void
   var opened: () -> Void
 
+  /// What there is to pick from (none: only the one).
+  var qualities: [PlayerModel.Quality] = []
+  var quality: Int?
+  var setQuality: (PlayerModel.Quality) -> Void = { _ in }
+  /// How fast it plays (nil: live).
+  var speed: Float?
+  var setSpeed: (Float) -> Void = { _ in }
+  /// This stream and others at once (nil: not offered here).
+  var multiview: (() -> Void)?
+
   static func == (a: Self, b: Self) -> Bool {
-    a.sleepIn == b.sleepIn && a.evensOut == b.evensOut && a.showsStats == b.showsStats
+    a.sleepIn == b.sleepIn && a.evensOut == b.evensOut && a.showsStats == b.showsStats && a.qualities == b.qualities
+      && a.quality == b.quality && a.speed == b.speed && (a.multiview == nil) == (b.multiview == nil)
+  }
+
+  /// "Auto", "1080p60": as short as it says it all.
+  private var qualityName: String {
+    let name = qualities.first { $0.id == quality }?.label ?? "Auto"
+    return name.hasPrefix("Auto") ? "Auto" : name == "Audio only" ? name : String(name.prefix { $0 != " " })
   }
 
   var body: some View {
     Menu {
+      if qualities.count > 1 {
+        Menu {
+          Picker("Quality", selection: Binding(get: { quality }, set: { id in
+            if let picked = qualities.first(where: { $0.id == id }) { setQuality(picked) }
+          })) {
+            // (Auto first: it's what most want, and it was at the far end.)
+            ForEach(qualities.filter { $0.id == nil } + qualities.filter { $0.id != nil }) { Text($0.label).tag($0.id) }
+          }
+        } label: {
+          Label("Quality", systemImage: "slider.horizontal.3")
+          Text(qualityName)
+        }
+      }
+      if let speed {
+        Menu {
+          Picker("Speed", selection: Binding(get: { speed }, set: { setSpeed($0) })) {
+            ForEach(SpeedMenu.speeds, id: \.self) { Text($0 == 1 ? "Normal" : SpeedMenu.name($0)).tag($0) }
+          }
+        } label: {
+          Label("Speed", systemImage: "gauge.with.dots.needle.50percent")
+          Text(speed == 1 ? "Normal" : SpeedMenu.name(speed))
+        }
+      }
+      if let multiview { Button(action: multiview) { Label("Multi-view", systemImage: "rectangle.split.2x2") } }
       SleepTimerMenu(left: sleepIn, said: said)
       if let evensOut {
         Toggle(isOn: Binding(get: { evensOut }, set: setEvensOut)) { Label("Even out loud and quiet", systemImage: "waveform") }
@@ -143,8 +186,8 @@ struct PlayerMoreMenu: View, Equatable {
       Toggle(isOn: Binding(get: { showsStats }, set: setStats)) { Label("Statistics", systemImage: "chart.bar") }
       Button(action: share) { Label("Share", systemImage: "square.and.arrow.up") }
     } label: {
-      Image(systemName: sleepIn == nil ? "ellipsis.circle" : "moon.circle.fill")
-        .font(.system(size: 18, weight: .semibold))
+      Image(systemName: sleepIn == nil ? "ellipsis" : "moon.fill")
+        .font(.system(size: 18, weight: .bold))
         .frame(width: 44, height: 44)
         .contentShape(Rectangle())
     }

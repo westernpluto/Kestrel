@@ -347,11 +347,12 @@ final class KeyboardObserver: ObservableObject {
   private(set) static var lastHeight: CGFloat?
   private var tokens: [NSObjectProtocol] = []
 
-  /// The keyboard's own motion: UIKit runs it on a stiff spring squeezed into the notification's
-  /// duration, which comes out as a sharp ease-out. (The same spring at its natural pace, used
-  /// before, took over a second to settle: the message box trailed far behind the keyboard.)
-  static func animation(duration: Double) -> Animation {
-    .timingCurve(0.16, 1, 0.3, 1, duration: max(0.25, duration) * 1.6)
+  /// The keyboard's own motion: the very spring iOS moves it with (read off its layer), from the moment it
+  /// set off. (A curve much like it, from whenever the first frame was ready, had the message box come up from
+  /// behind the keyboard: laying out the first frame takes a while, and the keyboard doesn't wait.)
+  static func animation() -> Animation {
+    if #available(iOS 17, *) { return Animation(KeyboardMotion(start: CACurrentMediaTime())) }
+    return .interpolatingSpring(stiffness: KeyboardSpring.stiffness, damping: KeyboardSpring.damping)
   }
 
   init() {
@@ -473,7 +474,7 @@ final class KeyboardObserver: ObservableObject {
       ActivityLog.shared.add("Keyboard: up without a word from iOS; \(Int(value)) \(how)")
       guard value > 0 else { return }
       self.assumed = true
-      withAnimation(Self.animation(duration: 0.25)) { self.overlap = value }
+      withAnimation(Self.animation()) { self.overlap = value }
     }
   }
 
@@ -483,7 +484,7 @@ final class KeyboardObserver: ObservableObject {
     boxFocused = false
     guard assumed else { return }
     assumed = false
-    withAnimation(Self.animation(duration: 0.25)) { overlap = 0 }
+    withAnimation(Self.animation()) { overlap = 0 }
   }
 
   /// The keyboard's height last seen in a window this tall (kept between launches).
@@ -558,8 +559,38 @@ final class KeyboardObserver: ObservableObject {
       transaction.disablesAnimations = true
       withTransaction(transaction) { overlap = value }
     } else {
-      withAnimation(Self.animation(duration: duration)) { overlap = value }
+      withAnimation(Self.animation()) { overlap = value }
     }
+  }
+}
+
+/// The spring iOS moves the keyboard with (mass 1, just damped enough not to overshoot).
+enum KeyboardSpring {
+  static let stiffness = 555.0265, damping = 47.118
+
+  /// How far along it is after `time`: 0…1.
+  static func progress(_ time: Double) -> Double {
+    guard time > 0 else { return 0 }
+    let pace = stiffness.squareRoot()
+    return 1 - (1 + pace * time) * exp(-pace * time)
+  }
+}
+
+/// Moves with the keyboard, by the clock: a frame that's late is where the keyboard is by then, not a step behind.
+@available(iOS 17, *)
+struct KeyboardMotion: CustomAnimation {
+  /// When the keyboard was announced: it sets off a few thousandths of a second later, whatever the app is doing
+  /// (the first layout with it takes a while).
+  let start: CFTimeInterval
+  /// What's drawn now is seen a frame later.
+  private static let ahead = 1.0 / 60
+
+  func animate<V: VectorArithmetic>(value: V, time: TimeInterval, context: inout AnimationContext<V>) -> V? {
+    // (The first frame as it was: the keyboard isn't on the screen before the next.)
+    guard time > 0.001 else { return value.scaled(by: 0) }
+    let time = CACurrentMediaTime() - start + Self.ahead
+    guard time < 0.6 else { return nil }
+    return value.scaled(by: KeyboardSpring.progress(time))
   }
 }
 
@@ -1379,7 +1410,12 @@ struct PlayerScreen: View {
   /// The channel is offline: just chat, the video folded into a strip until they're live again.
   @State private var folded: Bool
 
-  static let spring = Animation.spring(response: 0.38, dampingFraction: 0.86)
+  static var spring: Animation { Motion.large }
+  /// Up from the bottom as it opens. (Moved in here and not by the app around it: the layout goes by where the
+  /// player is in the window, and moved as a whole it covered the page in black before it got there.)
+  @State private var risen = false
+  /// Players on screen: another one taking over fades in over it instead.
+  private static var showing = 0
   @Environment(\.scenePhase) private var scenePhase
   @State private var hold = LayoutHold()
   /// Lays the screen out again a second after the app is back (the size ignored just after coming
@@ -1677,51 +1713,55 @@ struct PlayerScreen: View {
           resizeHandle(layout, screenWidth: screenWidth).zIndex(2)
         }
 
-        if app.playerMinimized || progress > 0.5 {
-          MiniPlayerOverlay(
-            model: model,
-            expand: expand,
-            close: close,
-            onDrag: { translation in
-              if translation.height < -8, abs(translation.height) > abs(translation.width) {
-                miniOffset = .zero
-                dragProgress = min(1, max(0, 1 + translation.height / pullDistance))
-              } else if dragProgress == nil {
-                miniOffset = translation
-              }
-            },
-            onDragCancel: {
-              withAnimation(Self.spring) {
-                dragProgress = nil
-                miniOffset = .zero
-              }
-            },
-            onDragEnd: { translation, predicted in
-              if dragProgress != nil {
-                let expandIt = (dragProgress ?? 1) < 0.55 || predicted.height / pullDistance < -0.5
-                withAnimation(Self.spring) {
-                  app.playerMinimized = !expandIt
-                  dragProgress = nil
-                }
-              } else if abs(predicted.width) > 160 || predicted.height > 120 {
-                // Thrown away.
-                withAnimation(.easeOut(duration: 0.22)) {
-                  miniOffset = CGSize(
-                    width: abs(predicted.width) > 160 ? (predicted.width > 0 ? 1 : -1) * screenWidth : 0,
-                    height: predicted.height > 120 ? 300 : 0)
-                }
-                close()
-              } else {
-                withAnimation(Self.spring) { miniOffset = .zero }
-              }
+        // (Always there, unseen while the player's open: put in as it shrank, its buttons were already in the
+        // corner while the picture was still on its way.)
+        MiniPlayerOverlay(
+          model: model,
+          expand: expand,
+          close: close,
+          onDrag: { translation in
+            if translation.height < -8, abs(translation.height) > abs(translation.width) {
+              miniOffset = .zero
+              dragProgress = min(1, max(0, 1 + translation.height / pullDistance))
+            } else if dragProgress == nil {
+              miniOffset = translation
             }
-          )
-          .frame(width: mini.width, height: mini.height)
-          .offset(x: video.minX, y: video.minY)
-          .opacity(Double(max(0, min(1, (progress - 0.5) * 2))))
-        }
+          },
+          onDragCancel: {
+            withAnimation(Self.spring) {
+              dragProgress = nil
+              miniOffset = .zero
+            }
+          },
+          onDragEnd: { translation, predicted in
+            if dragProgress != nil {
+              let expandIt = (dragProgress ?? 1) < 0.55 || predicted.height / pullDistance < -0.5
+              withAnimation(Self.spring) {
+                app.playerMinimized = !expandIt
+                dragProgress = nil
+              }
+            } else if abs(predicted.width) > 160 || predicted.height > 120 {
+              // Thrown away.
+              withAnimation(.easeOut(duration: 0.22)) {
+                miniOffset = CGSize(
+                  width: abs(predicted.width) > 160 ? (predicted.width > 0 ? 1 : -1) * screenWidth : 0,
+                  height: predicted.height > 120 ? 300 : 0)
+              }
+              close()
+            } else {
+              withAnimation(Self.spring) { miniOffset = .zero }
+            }
+          }
+        )
+        .frame(width: video.width, height: video.height)
+        .offset(x: video.minX, y: video.minY)
+        .opacity(Double(max(0, min(1, (progress - 0.5) * 2))))
+        .allowsHitTesting(progress > 0.5)
+        .accessibilityHidden(!shrunk)
       }
       .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+      .movesAsOne()
+      .offset(y: risen || app.playerMinimized ? 0 : screenHeight)
       .opacity(closing ? 0 : 1)
       .scaleEffect(closing ? 0.96 : 1, anchor: .bottomTrailing)
       // A large window held sideways hides the status bar too (as an iPhone does in landscape):
@@ -1756,6 +1796,11 @@ struct PlayerScreen: View {
       guard phase == .active else { return }
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { relayout += 1 }
     }
+    .onAppear {
+      Self.showing += 1
+      // Over another stream, or straight into the mini player: it's there already, and just fades in.
+      if Self.showing > 1 || app.playerMinimized { risen = true } else { withAnimation(Motion.large) { risen = true } }
+    }
     .task {
       orientation.start()
       app.playerFullScreen = largeFullScreen
@@ -1767,7 +1812,7 @@ struct PlayerScreen: View {
       let id = key
       let player = model, chatRoom = chat, raidWatcher = raids
       app.registerPlayer(id) {
-        player.stop()
+        player.stopAfterFade()
         chatRoom.stop()
         raidWatcher.stop()
       }
@@ -1790,7 +1835,7 @@ struct PlayerScreen: View {
       let (phase, expects) = value
       let fold = model.isLive && (phase == .offline || (phase == .loading && expects))
       guard fold != folded else { return }
-      withAnimation(.spring(response: 0.55, dampingFraction: 0.88)) { folded = fold }
+      withAnimation(Motion.large) { folded = fold }
     }
     .onChange(of: largeFullScreen) { app.playerFullScreen = $0 }
     .onChange(of: app.playerMinimized) { minimized in
@@ -1805,6 +1850,7 @@ struct PlayerScreen: View {
       }
     }
     .onDisappear {
+      Self.showing -= 1
       app.unregisterPlayer(key)
       model.stop()
       chat.stop()
@@ -1862,12 +1908,12 @@ struct PlayerScreen: View {
   }
 
   private func close() {
-    // Stop right away (not when the view goes): closing has to end the sound for sure.
-    model.stop()
+    // Silent right away, and stopped for sure whatever becomes of the view.
+    model.stopAfterFade()
     chat.stop()
     raids.stop()
     OrientationLock.playerVisible(false)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
       // Let other apps' audio carry on (fails harmlessly if something else is still playing).
       // (Off the main thread: it waits for the sound to stop, and froze taps for a second or two.)
       if !app.playsMedia {
@@ -1877,7 +1923,7 @@ struct PlayerScreen: View {
       }
     }
     // (Gone once the fade has finished: SwiftUI says when.)
-    animate(.easeIn(duration: 0.2), { closing = true }, then: {
+    animate(Motion.fade, { closing = true }, then: {
       if app.playerKey == key { app.playing = nil }
     }, fallback: 0.22)
   }
@@ -2080,7 +2126,7 @@ struct OfflineBanner: View {
         .lineLimit(1)
         Spacer(minLength: 6)
         Button {
-          withAnimation(.spring(response: 0.55, dampingFraction: 0.88)) { model.watchLive() }
+          withAnimation(Motion.large) { model.watchLive() }
         } label: {
           Label("Watch", systemImage: "play.fill")
             .font(.subheadline.weight(.bold))
@@ -2106,7 +2152,7 @@ struct OfflineBanner: View {
     }
     .foregroundColor(.white)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .animation(.spring(response: 0.4, dampingFraction: 0.8), value: model.liveAgain?.id)
+    .animation(Motion.small, value: model.liveAgain?.id)
   }
 
   private func button(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {

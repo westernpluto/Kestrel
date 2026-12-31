@@ -1765,7 +1765,7 @@ struct ChatPanel: View {
   var sides = EdgeInsets()
   @ObservedObject private var account = TwitchAccount.shared
   @State private var draft = ""
-  /// The input bar's width (narrow: bubbles instead of text).
+  /// The input bar's width (narrow: the points without their balance).
   @State private var inputWidth: CGFloat = 400
   @State private var showLogin = false
   @State private var pickerOpen = false
@@ -1781,7 +1781,7 @@ struct ChatPanel: View {
   @State private var pickerTab = 0
   @StateObject private var gifKeyboard = GifKeyboardModel()
 
-  private static let spring = Animation.spring(response: 0.32, dampingFraction: 0.86)
+  private static var spring: Animation { Motion.large }
   /// The emotes' own sides: clear of a camera, else the same left and right (one side alone was in by a
   /// rounded corner's worth, and the emotes looked cut short there).
   private var pickerSides: EdgeInsets {
@@ -1817,9 +1817,9 @@ struct ChatPanel: View {
             PredictionBanner(community: chat.community, writing: focused || pickerOpen)
           }
         }
-        .animation(.easeInOut(duration: 0.25), value: chat.community.poll?.id)
-        .animation(.easeInOut(duration: 0.25), value: chat.community.prediction?.id)
-        .animation(.easeInOut(duration: 0.2), value: focused || pickerOpen)
+        .animation(Motion.small, value: chat.community.poll?.id)
+        .animation(Motion.small, value: chat.community.prediction?.id)
+        .animation(Motion.small, value: focused || pickerOpen)
         // (Rows and buttons of set heights over a chat that has its own text size: past this the
         // words filled them edge to edge. The same for the message box's row below.)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -1834,6 +1834,7 @@ struct ChatPanel: View {
       }
       VStack(spacing: 0) {
         inputBar.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+          .movesAsOne()
           .padding(.leading, sides.leading)
           .padding(.trailing, sides.trailing)
         if pickerOpen {
@@ -1890,7 +1891,7 @@ struct ChatPanel: View {
     // While the keyboard comes or goes behind the open picker, the box stays on top of whichever
     // is taller.
     .padding(.bottom, pickerOpen ? max(pickerPad, bottomInset - pickerHeight) : bottomInset)
-    .animation(.easeOut(duration: 0.15), value: suggestions.isEmpty)
+    .animation(Motion.small, value: suggestions.isEmpty)
     .sheet(isPresented: $showLogin) { TwitchLoginView() }
     .onChange(of: account.session?.login) { _ in chat.reconnect() }
     .onChange(of: focused) { isFocused in
@@ -1911,9 +1912,9 @@ struct ChatPanel: View {
     .onChange(of: chat.bounced) { bounced in
       guard let bounced else { return }
       draft = bounced.text
-      withAnimation(.easeOut(duration: 0.2)) { warning = bounced.reason }
+      withAnimation(Motion.small) { warning = bounced.reason }
       DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-        withAnimation(.easeOut(duration: 0.3)) { if warning == bounced.reason { warning = nil } }
+        withAnimation(Motion.small) { if warning == bounced.reason { warning = nil } }
       }
     }
   }
@@ -1930,8 +1931,8 @@ struct ChatPanel: View {
       }
     }
     .transition(.opacity.combined(with: .move(edge: .top)))
-    .animation(.easeInOut(duration: 0.2), value: chat.status)
-    .animation(.easeInOut(duration: 0.2), value: chat.rewindReplay)
+    .animation(Motion.small, value: chat.status)
+    .animation(Motion.small, value: chat.rewindReplay)
   }
 
   private func pill(_ text: String, systemImage: String? = nil) -> some View {
@@ -2090,66 +2091,44 @@ struct ChatPanel: View {
         } else if let rules = chat.roomRules {
           Text(rules).font(.caption2).foregroundColor(.secondary)
         }
-        // Bottom-aligned: as the box grows with longer messages, its buttons stay by the last line.
-        // A narrow chat (beside the video, in landscape): round bubbles with icons instead of
-        // text squeezed until it breaks up. Idle, the points, the box and emotes are bubbles;
-        // writing, the box takes the room (the points bubble steps aside).
+        // Bottom-aligned: as the box grows with longer messages, its buttons stay by the last line. The box takes
+        // all the room there is, whatever chat's width: points beside it, Send once there's something to send
+        // with it. (A narrow chat turned it all into round buttons, huddled at one side.)
         let compact = inputWidth < Self.compactInputWidth
         let writing = focused || pickerOpen || !draftIsEmpty
-        let collapsed = compact && !writing
         HStack(alignment: .bottom, spacing: Space.small) {
+          // (Narrow: they step aside while you write.)
           if !(compact && writing) {
-            PointsButton(community: chat.community, compact: compact)
-              .transition(.scale(scale: 0.6).combined(with: .opacity))
+            PointsButton(community: chat.community, compact: compact).transition(Self.aside)
           }
           EmoteTextField(
-            text: $draft, isFocused: $focused,
-            placeholder: collapsed ? "" : inputPlaceholder(short: compact),
+            text: $draft, isFocused: $focused, placeholder: inputPlaceholder(short: compact),
             enabled: chat.canSend && active,
             emoteURL: { chat.emoteURL(for: $0) }, onSubmit: send
           )
           .frame(minHeight: EmoteTextField.minHeight)
-          .padding(.leading, collapsed ? 0 : Space.edge)
-          .padding(.trailing, collapsed ? 0 : 40)
-          .frame(width: collapsed ? 36 : nil)
+          .padding(.leading, Space.edge)
+          .padding(.trailing, 40)
           .background(Color.field, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-          // Collapsed: a chat bubble (a tap on it is a tap in the box, which opens the keyboard).
-          .overlay {
-            if collapsed {
-              Image(systemName: chat.canSend ? "bubble.left.fill" : "ellipsis.bubble.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(.white.opacity(chat.canSend && active ? 0.8 : 0.35))
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-            }
-          }
           // Part of the box itself (not a neighbour in a row), so it moves with the box and can't
           // drift out of it while the keyboard comes and goes.
-          .overlay(alignment: .bottomTrailing) {
-            if !collapsed { emoteButton.padding(.trailing, 4).padding(.bottom, 2) }
-          }
-          if collapsed {
-            emoteButton
-              .frame(width: 36, height: 36)
-              .background(Color.field, in: Circle())
-              .transition(.scale(scale: 0.6).combined(with: .opacity))
-            Spacer(minLength: 0)
-          } else {
+          .overlay(alignment: .bottomTrailing) { emoteButton.padding(.trailing, Space.tight).padding(.bottom, Space.line) }
+          if writing {
             Button(action: send) {
-              Image(systemName: "paperplane.fill").font(.system(size: 16, weight: .semibold))
+              Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold))
                 .frame(width: 36, height: 36)
-                .background(draftIsEmpty ? Color.field : Color.accentTeal, in: Circle())
+                .background(canSend ? Color.accentTeal : Color.field, in: Circle())
+                .foregroundColor(canSend ? .black : .white.opacity(0.4))
                 .contentShape(Rectangle().inset(by: -4))
-                .foregroundColor(.white)
-                .animation(.easeInOut(duration: 0.15), value: draftIsEmpty)
+                .animation(Motion.fade, value: canSend)
             }
             .buttonStyle(PressableStyle())
-            .disabled(!chat.canSend || draftIsEmpty)
+            .disabled(!canSend)
             .accessibilityLabel("Send")
+            .transition(Self.aside)
           }
         }
-        .animation(.easeInOut(duration: 0.2), value: collapsed)
-        .animation(.easeInOut(duration: 0.2), value: compact && writing)
+        .animation(Motion.small, value: writing)
       }
       .padding(.horizontal, Space.edge)
       .padding(.vertical, Space.small)
@@ -2176,10 +2155,13 @@ struct ChatPanel: View {
     }
   }
 
+  /// How a button beside the message box comes and goes.
+  private static let aside = AnyTransition.scale(scale: 0.6).combined(with: .opacity)
+  private var canSend: Bool { chat.canSend && !draftIsEmpty }
   private var draftIsEmpty: Bool { draft.trimmingCharacters(in: .whitespaces).isEmpty }
 
-  /// Below this width (the whole bar), the bar goes to bubbles: the points' balance and the box
-  /// beside it no longer both fit with room to write.
+  /// Below this width (the whole bar), the points are just their symbol: with the balance beside it, the box
+  /// had no room to write in.
   static let compactInputWidth: CGFloat = 300
 
   private func inputPlaceholder(short: Bool) -> String {
@@ -2270,13 +2252,13 @@ struct EmotePicker: View {
               }
             }
             .padding(.horizontal, Space.edge)
-            .animation(.easeInOut(duration: 0.2), value: current)
+            .animation(Motion.fade, value: current)
           }
           .frame(height: 46)
           // The strip keeps the section scrolled to in view.
           .onChange(of: current) { id in
             guard let id else { return }
-            withAnimation(.easeInOut(duration: 0.25)) { strip.scrollTo("strip-" + id, anchor: .center) }
+            withAnimation(Motion.small) { strip.scrollTo("strip-" + id, anchor: .center) }
           }
         }
       }
@@ -2739,7 +2721,7 @@ struct PressableStyle: ButtonStyle {
       configuration.label
         .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
         .opacity(configuration.isPressed ? (reduceMotion ? 0.6 : 0.85) : 1)
-        .animation(reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+        .animation(.easeOut(duration: configuration.isPressed ? 0.1 : 0.25), value: configuration.isPressed)
         .onChange(of: configuration.isPressed) { pressed in
           if pressed { onPress?() }
         }

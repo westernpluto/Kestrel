@@ -4,6 +4,8 @@ import SwiftUI
 struct BrowseView: View {
   enum Mode: String, CaseIterable, Hashable { case live = "Live", categories = "Categories" }
   @State private var margins = PageMargins()
+  @State private var width: CGFloat = 0
+  @Environment(\.horizontalSizeClass) private var sizeClass
   @State private var mode: Mode = .live
   @StateObject private var streams = Paginator<LiveStream> { cursor in
     let filter = StreamFilter.shared.snapshot
@@ -12,12 +14,15 @@ struct BrowseView: View {
   @ObservedObject private var filter = StreamFilter.shared
   @StateObject private var categories = Paginator<Category> { try await TwitchAPI.shared.topCategories(after: $0, first: 100) }
 
+  /// The switch in the middle, under the sections: an iPad too narrow for it beside them.
+  private var switchBelow: Bool { ScrolledTitle.sectionsOnTop(sizeClass) && !Mac.running && width < 1000 }
+
   var body: some View {
     TabView(selection: $mode) {
       FeedList(refresh: { [streams] in await streams.refresh() }) {
         StreamRows(
           paginator: streams, ending: "Twitch only sends the start of this list. Pick a category to see more.",
-          onward: ("See categories", { withAnimation(.easeInOut(duration: 0.3)) { mode = .categories } }))
+          onward: ("See categories", { withAnimation(Motion.large) { mode = .categories } }))
       }
       .background(PagerEdgeEffectOff())
       .tag(Mode.live)
@@ -31,6 +36,11 @@ struct BrowseView: View {
     // (Inside a pager iOS gives its pages a small phone's margins, whatever the screen: read out here.)
     .environment(\.outerMargins, margins)
     .background(PageMarginProbe(margins: $margins).ignoresSafeArea())
+    .background(
+      GeometryReader { proxy in
+        Color.clear.onAppear { width = proxy.size.width }.onChange(of: proxy.size.width) { width = $0 }
+      }
+    )
     // (A paged TabView cuts its pages off at the safe area: the feed ended in a hard edge above the
     // tab bar and under the buttons at the top, where every other list runs on underneath them.)
     .ignoresSafeArea(.container, edges: .vertical)
@@ -50,26 +60,30 @@ struct BrowseView: View {
     }
     .toolbar {
       ToolbarItem(placement: .navigationBarTrailing) {
-        if mode == .live { StreamFilterMenu(filter: filter, inCategory: false, part: Mac.running ? .sort : .both) }
+        if mode == .live { StreamFilterMenu(filter: filter, inCategory: false) }
       }
-      ToolbarItem(placement: .navigationBarTrailing) {
-        if Mac.running, mode == .live { StreamFilterMenu(filter: filter, inCategory: false, part: .languages) }
-      }
-      ToolbarItem(placement: .principal) {
-        Picker("Browse", selection: $mode.animation(.easeInOut(duration: 0.3))) {
+      // (At the side, not in the middle: there it moved over as the filter came and went.)
+      // (On an iPad with room for it beside the sections; else under them: without the room iOS put it away in
+      // a menu.)
+      ToolbarItem(placement: switchBelow ? .principal : .navigationBarLeading) {
+        Picker("Browse", selection: $mode.animation(Motion.large)) {
           ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
         .pickerStyle(.segmented)
         .frame(width: 240)
       }
     }
-    .navigationTitle("Browse")
-    .navigationBarTitleDisplayMode(.inline)
+    // (Its name is for the back button of the pages opened from it: the switch says what this is.)
+    .untitled("Browse", middle: switchBelow)
     .task {
       if streams.items.isEmpty { await streams.refresh() }
+      // (Ready for the switch: loading as it was tapped, they cut its slide short, to a spinner.)
+      if categories.items.isEmpty { await categories.refresh() }
     }
     .onChange(of: filter.version) { _ in Task { await streams.refresh() } }
-    .onReceive(NotificationCenter.default.publisher(for: ScreenTour.showCategories)) { _ in mode = .categories }
+    .onReceive(NotificationCenter.default.publisher(for: ScreenTour.showCategories)) { _ in
+      withAnimation(Motion.large) { mode = mode == .categories ? .live : .categories }
+    }
     .onChange(of: mode) { newMode in
       if newMode == .categories, categories.items.isEmpty { Task { await categories.refresh() } }
     }
@@ -200,10 +214,7 @@ struct CategoryView: View {
     }
     .scrolledTitle(category.name, shown: pastHeader)
     .toolbar {
-      ToolbarItem(placement: .navigationBarTrailing) { StreamFilterMenu(filter: filter, inCategory: true, part: Mac.running ? .sort : .both) }
-      ToolbarItem(placement: .navigationBarTrailing) {
-        if Mac.running { StreamFilterMenu(filter: filter, inCategory: true, part: .languages) }
-      }
+      ToolbarItem(placement: .navigationBarTrailing) { StreamFilterMenu(filter: filter, inCategory: true) }
     }
     .onChange(of: filter.version) { _ in Task { await streams.refresh() } }
     .task { if streams.items.isEmpty { await streams.refresh() } }
@@ -457,7 +468,7 @@ struct SearchView: View {
       HStack(spacing: Space.gap) {
         if editingRecent {
           Button("Clear all", role: .destructive) {
-            withAnimation(.easeOut(duration: 0.2)) {
+            withAnimation(Motion.small) {
               model.clearRecent()
               editingRecent = false
             }
@@ -465,7 +476,7 @@ struct SearchView: View {
           .foregroundColor(.red)
         }
         Button(editingRecent ? "Done" : "Edit") {
-          withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { editingRecent.toggle() }
+          withAnimation(Motion.small) { editingRecent.toggle() }
         }
         .foregroundColor(.accentTeal)
       }
@@ -503,7 +514,7 @@ struct SearchView: View {
     // Just this picture reacts (a link here lit up the whole row).
     .onTapGesture {
       if editingRecent {
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+        withAnimation(Motion.small) {
           model.forget(recent)
           if model.recent.isEmpty { editingRecent = false }
         }
@@ -515,13 +526,13 @@ struct SearchView: View {
     .onLongPressGesture(minimumDuration: 0.4) {
       guard !editingRecent else { return }
       UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-      withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { editingRecent = true }
+      withAnimation(Motion.small) { editingRecent = true }
     }
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(recent.name)
     .accessibilityAddTraits(.isButton)
     .accessibilityHint(editingRecent ? "Removes it from Recent" : "Opens the channel")
-    .accessibilityAction(named: "Remove from Recent") { withAnimation { model.forget(recent) } }
+    .accessibilityAction(named: "Remove from Recent") { withAnimation(Motion.small) { model.forget(recent) } }
   }
 
   // MARK: Results
@@ -821,7 +832,7 @@ struct FollowingView: View {
       if !store.offline.isEmpty {
         FeedHeader(
           title: "Offline", count: store.offline.count,
-          action: { withAnimation(.easeInOut(duration: 0.25)) { showOffline.toggle() } }
+          action: { withAnimation(Motion.small) { showOffline.toggle() } }
         ) {
           Image(systemName: "chevron.down").font(.footnote.weight(.semibold))
             .rotationEffect(.degrees(showOffline ? 0 : -90)).foregroundColor(.secondary)
@@ -1003,27 +1014,31 @@ struct StreamFilterMenu: View {
   /// A category's list (it can also sort by recently started).
   var inCategory: Bool
 
-  /// A Mac's title bar takes one button to an item (the second went missing): there they're separate.
-  enum Part { case both, sort, languages }
-  var part = Part.both
+  /// Something other than what everyone gets.
+  private var changed: Bool { filter.sort != .viewers || !filter.languages.isEmpty }
 
   var body: some View {
-    switch part {
-    case .both: HStack(spacing: Space.edge) { sortMenu; languageMenu }
-    case .sort: sortMenu
-    case .languages: languageMenu
-    }
-  }
-
-  private var sortMenu: some View {
+    // (One button: order and languages were two, which iOS drew stuck together in one shape, and neither said
+    // what it was.)
     Menu {
       Picker("Sort by", selection: $filter.sort) {
         ForEach(StreamFilter.Sort.allCases.filter { inCategory || $0 != .recent }, id: \.self) { Text($0.title).tag($0) }
       }
+      .pickerStyle(.inline)
+      languageMenu
+      if changed {
+        Button(role: .destructive) {
+          if filter.sort != .viewers { filter.sort = .viewers }
+          if !filter.languages.isEmpty { filter.languages = [] }
+        } label: {
+          Label("Reset", systemImage: "arrow.counterclockwise")
+        }
+      }
     } label: {
-      Image(systemName: filter.sort == .viewers ? "arrow.up.arrow.down.circle" : "arrow.up.arrow.down.circle.fill")
+      Image(systemName: "line.3.horizontal.decrease").foregroundColor(changed ? .accentTeal : .white)
     }
-    .accessibilityLabel("Sort")
+    .accessibilityLabel("Filter")
+    .accessibilityValue(changed ? "\(filter.sort.title), \(languageSummary)" : "")
   }
 
   private var languageMenu: some View {
@@ -1050,10 +1065,10 @@ struct StreamFilterMenu: View {
         }
       }
     } label: {
-      Image(systemName: "globe").foregroundColor(filter.languages.isEmpty ? .accentTeal : .liveRed)
+      // (The second line of a menu's row: what it's set to.)
+      Label("Languages", systemImage: "globe")
+      Text(languageSummary)
     }
-    .accessibilityLabel("Languages")
-    .accessibilityValue(languageSummary)
   }
 
   private var languageSummary: String {

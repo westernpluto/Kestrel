@@ -258,7 +258,7 @@ final class KestrelController {
     guard let model, let engine else { return }
     let waiting = (model.adState == .searching || model.adState == .covering) && engine.state != .playing && !engine.settling
     guard waiting != model.coveringAd else { return }
-    withAnimation(.easeInOut(duration: 0.25)) { model.coveringAd = waiting }
+    withAnimation(Motion.fade) { model.coveringAd = waiting }
   }
 
   // MARK: Out of sight

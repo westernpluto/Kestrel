@@ -22,6 +22,7 @@ struct KestrelApp: App {
     WindowGroup {
       RootView()
         .task { await ScreenTour.run() }
+        .onAppear { AudioOutput.warmUp() }
         .environmentObject(app)
         .environmentObject(favorites)
         .environmentObject(settings)
@@ -85,7 +86,7 @@ struct RootView: View {
               .transition(.opacity.combined(with: .scale(scale: 0.6, anchor: .bottomTrailing)))
           }
         }
-        .animation(.easeInOut(duration: 0.3), value: app.multiview?.id)
+        .animation(Motion.large, value: app.multiview?.id)
       }
       .background(FollowNoticeAlert())
       // (Covered by the player or multi-view, VoiceOver still walked through all of it.)
@@ -95,7 +96,8 @@ struct RootView: View {
       if let target = app.playing, let key = app.playerKey {
         PlayerScreen(target: target, key: key)
           .id(key)
-          .transition(.asymmetric(insertion: .move(edge: .bottom), removal: .opacity))
+          // (It rises by itself: see PlayerScreen.)
+          .transition(.asymmetric(insertion: .identity, removal: .opacity))
           .zIndex(1)
       }
       if let session = app.multiview {
@@ -104,9 +106,9 @@ struct RootView: View {
           .zIndex(2)
       }
     }
-    .animation(.spring(response: 0.42, dampingFraction: 0.88), value: app.playing?.id)
-    .animation(.spring(response: 0.42, dampingFraction: 0.88), value: app.multiview?.id)
-    .animation(.spring(response: 0.42, dampingFraction: 0.88), value: app.multiviewMinimized)
+    .animation(Motion.large, value: app.playing?.id)
+    .animation(Motion.large, value: app.multiview?.id)
+    .animation(Motion.large, value: app.multiviewMinimized)
     // A stream opened on its own: multi-view steps aside into its dock, stopped, until the dock is
     // tapped (one thing plays at a time).
     .onChange(of: app.playing?.id) { playing in

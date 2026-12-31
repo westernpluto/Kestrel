@@ -27,6 +27,27 @@ enum Corner {
   static let card: CGFloat = 12
 }
 
+/// How things move: three ways, by what moves. (There were some thirty near-alike curves, two of them often on
+/// the same movement: its parts arrived one after the other.) None of them overshoots.
+enum Motion {
+  /// Something coming, going or changing colour where it is.
+  static let fade = Animation.easeInOut(duration: 0.2)
+  /// Something small making room or changing place: a row, a button, a line of text.
+  static var small: Animation { reduced ? fade : .spring(response: 0.3, dampingFraction: 0.92) }
+  /// The player, chat, the emotes, multi-view: anything that crosses the screen.
+  static var large: Animation { reduced ? fade : .spring(response: 0.42, dampingFraction: 0.92) }
+
+  private static var reduced: Bool { UIAccessibility.isReduceMotionEnabled }
+}
+
+extension View {
+  /// Moves as one thing: what's in it that changes meanwhile stays in its place in it. (A button whose symbol
+  /// changed as its row moved was already where the row was going.)
+  @ViewBuilder func movesAsOne() -> some View {
+    if #available(iOS 17, *) { geometryGroup() } else { self }
+  }
+}
+
 /// How far a page's content is from its edges (inside the safe area): what iOS uses for its own titles,
 /// search fields and grouped cards, which isn't one number. It's 16 on a small phone and 20 on a larger one,
 /// and nothing beside iPhone Duo's status strip. (With 16 everywhere, lists were 4 points out of line with
@@ -128,6 +149,17 @@ extension View {
       navigationTitle(title).toolbarTitleDisplayMode(.inlineLarge)
     } else {
       navigationTitle(title)
+    }
+  }
+
+  /// A page that shows no title in its bar, only on the way back to it.
+  /// - Parameter middle: it has something of its own in the title's place (which goes with it otherwise).
+  @ViewBuilder func untitled(_ title: String, middle: Bool = false) -> some View {
+    if #available(iOS 18, *) {
+      navigationTitle(title).navigationBarTitleDisplayMode(.inline).toolbar(removing: middle ? nil : .title)
+    } else {
+      navigationTitle(title).navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .principal) { if !middle { Text("").accessibilityHidden(true) } } }
     }
   }
 

@@ -54,7 +54,7 @@ struct ChannelView: View {
     .scrolledTitle(current.name, shown: pastHeader)
     .toolbar {
       ToolbarItem(placement: .navigationBarTrailing) {
-        if let link = TwitchLink.channel(channel.login) { ShareLink(item: link) }
+        if let link = TwitchLink.channel(channel.login) { ShareLink(item: link).tint(.white) }
       }
     }
     .task { if model.page == nil { await model.load() } }
@@ -122,7 +122,7 @@ private struct ChannelTop: View {
       if let description = page?.description, !description.isEmpty {
         Text(description).font(.subheadline).foregroundColor(.white.opacity(0.75))
           .lineLimit(wholeAbout ? nil : 3)
-          .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { wholeAbout.toggle() } }
+          .onTapGesture { withAnimation(Motion.small) { wholeAbout.toggle() } }
       }
       HStack(spacing: Space.small) {
         FollowButton(channel: channel, pill: true)

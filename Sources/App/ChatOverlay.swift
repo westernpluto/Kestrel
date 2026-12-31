@@ -52,7 +52,7 @@ struct ChatOverlay: View {
           .contentShape(Rectangle())
           .onTapGesture(perform: tap)
           .offset(x: band.minX, y: band.minY)
-          .animation(.spring(response: 0.35, dampingFraction: 0.88), value: band)
+          .animation(Motion.small, value: band)
       } else {
         floating(in: geometry.size, picture: picture)
       }
@@ -149,7 +149,7 @@ struct ChatOverlay: View {
             // Keep it where the finger left it, then let it glide into the corner.
             drag = CGSize(width: origin.x + value.translation.width - landing.x, height: origin.y + value.translation.height - landing.y)
             corner = newCorner
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.8)) { drag = .zero }
+            withAnimation(Motion.small) { drag = .zero }
           }
       )
       .overlay(alignment: gripAlignment) {
@@ -163,17 +163,17 @@ struct ChatOverlay: View {
         ChatOverlayMenu(
           opacity: opacity, setOpacity: { opacity = $0 },
           reset: {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            withAnimation(Motion.small) {
               widthShare = Self.defaults.width
               heightShare = Self.defaults.height
             }
           },
-          fullHeight: { withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { heightShare = 1 } }
+          fullHeight: { withAnimation(Motion.small) { heightShare = 1 } }
         )
         .equatable()
       }
       .offset(x: origin.x + drag.width, y: origin.y + drag.height)
-      .animation(.spring(response: 0.35, dampingFraction: 0.88), value: room)
+      .animation(Motion.small, value: room)
   }
 
   /// The most the box can take: the picture (less a margin), and only while the controls show,

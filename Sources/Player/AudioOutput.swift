@@ -77,6 +77,25 @@ final class AudioOutput {
     #endif
   }
 
+  /// The system's audio parts loaded ahead, off the main thread: the first of them made in an app takes a tenth
+  /// of a second or more, which was the first stream's opening stopping halfway up the screen. (Made and let go:
+  /// nothing plays, and other apps' sound carries on.)
+  nonisolated static func warmUp() {
+    DispatchQueue.global(qos: .utility).async {
+      let engine = AVAudioEngine()
+      let player = AVAudioPlayerNode(), pitch = AVAudioUnitTimePitch()
+      let compressor = AVAudioUnitEffect(
+        audioComponentDescription: AudioComponentDescription(
+          componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_DynamicsProcessor,
+          componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0))
+      guard let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2) else { return }
+      for node in [player, pitch, compressor] as [AVAudioNode] { engine.attach(node) }
+      engine.connect(player, to: pitch, format: format)
+      engine.connect(pitch, to: compressor, format: format)
+      engine.connect(compressor, to: engine.mainMixerNode, format: format)
+    }
+  }
+
   // MARK: Decoding and scheduling
 
   /// Decodes one AAC frame and queues its sound (in the order handed in, back to back).
