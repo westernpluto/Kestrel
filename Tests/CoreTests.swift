@@ -18,6 +18,16 @@ var failures = 0
 // (Once, before anything runs: a test's last requests can still be reading them when the next begins.)
 AdFreeProxy.trusted.append("weaver.test")
 AdFreeProxy.extraRelays = ["relay.test"]
+func testTwitchLinks() {
+  check(TwitchLink.channel("Pestily")?.absoluteString == "https://www.twitch.tv/pestily")
+  check(TwitchLink.channel("") == nil)
+  check(TwitchLink.video("123")?.absoluteString == "https://www.twitch.tv/videos/123")
+  check(TwitchLink.video("123", at: 12)?.absoluteString == "https://www.twitch.tv/videos/123")
+  check(TwitchLink.video("123", at: 3725.8)?.absoluteString == "https://www.twitch.tv/videos/123?t=1h2m5s")
+  check(TwitchLink.video("123", at: 95)?.absoluteString == "https://www.twitch.tv/videos/123?t=0h1m35s")
+  check(TwitchLink.video("123", at: .nan)?.absoluteString == "https://www.twitch.tv/videos/123")
+}
+
 func check(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String = "", file: String = #file, line: Int = #line) {
   checks += 1
   if !condition() {
@@ -3704,6 +3714,7 @@ let tests: [() -> Void] = [
   { testAPIParsing() },
   { testRefusedPages() },
   { testRestedPicture() },
+  { testTwitchLinks() },
 ] + stressTests
 switch CommandLine.arguments.dropFirst(2).first {
 case "count":

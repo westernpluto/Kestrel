@@ -389,6 +389,9 @@ final class AppModel: ObservableObject {
   /// (Multi-view, if it's open, steps aside into its dock, stopped: one thing plays at a time.)
   @Published var playing: PlaybackTarget? {
     didSet {
+      if playing?.id != oldValue?.id {
+        opensFullScreen = playing != nil && oldValue != nil && !playerMinimized && playerFullScreen
+      }
       if playing != nil { playerMinimized = false }
       if playing?.id != oldValue?.id {
         presentation += 1
@@ -401,6 +404,10 @@ final class AppModel: ObservableObject {
       }
     }
   }
+  /// The open player fills a large window (set by its screen), and whether the next one opens that
+  /// way: from one full-screen stream straight to another (a raid, the streams along the bottom).
+  var playerFullScreen = false
+  private(set) var opensFullScreen = false
   /// Counts openings of the player. Each opening gets its own player screen (`playerKey`): keyed by
   /// the stream alone, reopening a stream just closed brought back its closing, stopped screen
   /// while that was still fading away (invisible, nothing playing) until another stream was opened.

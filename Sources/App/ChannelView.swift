@@ -52,6 +52,11 @@ struct ChannelView: View {
       VideoRows(paginator: model.videos)
     }
     .scrolledTitle(current.name, shown: pastHeader)
+    .toolbar {
+      ToolbarItem(placement: .navigationBarTrailing) {
+        if let link = TwitchLink.channel(channel.login) { ShareLink(item: link) }
+      }
+    }
     .task { if model.page == nil { await model.load() } }
     // Back on the page after a while: whether they're live may have changed.
     .onAppear {
@@ -267,7 +272,10 @@ enum VideoMenu {
     var items: [UIMenuElement] = [
       UIAction(title: "Watch", image: UIImage(systemName: "play.fill")) { _ in
         Task { @MainActor in app.playing = .video(video) }
-      }
+      },
+      UIAction(title: "Share", image: UIImage(systemName: "square.and.arrow.up")) { _ in
+        Task { @MainActor in TwitchLink.share(TwitchLink.video(video.id)) }
+      },
     ]
     let openRecordings = UIAction(title: "Open Recordings", image: UIImage(systemName: "tray.full")) { _ in
       Task { @MainActor in app.push(.recordings) }

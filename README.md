@@ -10,11 +10,11 @@ An ad-free, low-latency Twitch client for **iPhone**, **Apple TV** and **Android
 - **Close to live:** Kestrel's own player plays each segment as it's made, about a second behind live, steering its speed to stay there. It adapts to weak connections.
 - **Chat:** Twitch, 7TV, BTTV and FFZ emotes (animated), badges, recent messages, an emote picker, autocomplete, and Twitch's GIFs for Tier 2/3 subs.
 - **Multi-view:** up to six streams at once, in one Picture in Picture window with play/pause.
-- **Player:** mini player, Picture in Picture, AirPlay, background audio, rewind live streams, and an audio compressor.
-- **VODs:** resume where you left off (synced with Twitch), chat replay, muted parts skipped.
+- **Player:** mini player, Picture in Picture, AirPlay, background audio, rewind live streams, mute (other apps' sound plays on), a sleep timer, and an audio compressor. In full screen, swipe up for who else is live. With a keyboard: Space, arrows, F, M and Esc.
+- **VODs:** 0.5× to 2× speed, double-tap a side to skip 10 seconds, hold for 2×, resume where you left off (synced with Twitch), chat replay, muted parts skipped.
 - **Recordings:** record a stream now or whenever a channel goes live, and download VODs to watch offline.
 - **Your account:** sign in with Twitch to chat, follow, and see your follows. Get alerts when they go live.
-- **iPhone Duo:** layouts for both displays, either way up.
+- **iPhone Duo:** layouts for both displays, either way up, and folded part-way: propped up, the picture is on top and the controls and chat on the half that lies flat.
 
 ## Install
 

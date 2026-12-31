@@ -51,7 +51,7 @@ struct EmoteTextField: UIViewRepresentable {
   }
 
   func makeUIView(context: Context) -> EmoteTextView {
-    let view = EmoteTextView(usingTextLayoutManager: false)
+    let view = EmoteTextView.make()
     view.delegate = context.coordinator
     view.font = Self.font
     view.textColor = .white
@@ -344,6 +344,19 @@ final class EmoteTextView: UITextView {
 
   var placeholder: String = "" {
     didSet { placeholderLabel.text = placeholder }
+  }
+
+  /// With the older text layout (the emotes' redrawing relies on it), set up by hand:
+  /// `init(usingTextLayoutManager: false)` never calls the initializer below on newer iOS, so the
+  /// box had no "Send a message" in it.
+  static func make() -> EmoteTextView {
+    let storage = NSTextStorage()
+    let layout = NSLayoutManager()
+    let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+    container.widthTracksTextView = true
+    layout.addTextContainer(container)
+    storage.addLayoutManager(layout)
+    return EmoteTextView(frame: .zero, textContainer: container)
   }
 
   override init(frame: CGRect, textContainer: NSTextContainer?) {

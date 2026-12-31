@@ -32,9 +32,35 @@ final class NowPlaying {
     lastSignature = ""
     // (Opened for chat while offline: nothing plays yet, other apps' audio carries on. It's
     // claimed once the stream plays: see `update`.)
-    if !model.expectsOffline { claimSession() }
+    if !model.expectsOffline, !model.userMuted { claimSession() }
     registerCommands()
     update(model)
+  }
+
+  /// Muted: other apps' sound carries on, or can start. Heard again: Kestrel's is the one playing.
+  func muteChanged(_ model: PlayerModel) {
+    guard self.model === model else { return }
+    if model.userMuted {
+      try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: .mixWithOthers)
+    } else {
+      claimSession()
+    }
+  }
+
+  /// The sleep timer: the sound fades out over a few seconds, then it pauses.
+  func goToSleep() async {
+    guard let model, !model.isPaused else {
+      setPaused(true)
+      return
+    }
+    let volume = model.volume
+    for step in stride(from: 11, through: 0, by: -1) {
+      guard self.model === model, !model.isPaused else { break }
+      model.setVolume(volume * Float(step) / 12)
+      try? await Task.sleep(nanoseconds: 500_000_000)
+    }
+    if self.model === model { setPaused(true) }
+    model.setVolume(volume)
   }
 
   func detach(_ model: PlayerModel) {
@@ -225,10 +251,11 @@ final class NowPlaying {
     let elapsed = model.isRewinding ? model.rewindPosition : model.position
     let duration = model.isRewinding ? model.broadcastElapsed : model.duration
     let paused = model.isPaused
-    let signature = [title, artist, live ? "live" : "vod", String(Int(duration / 5)), artwork == nil ? "" : "art"]
+    let signature = [title, artist, live ? "live" : "vod \(model.speed)", String(Int(duration / 5)), artwork == nil ? "" : "art"]
       .joined(separator: "|")
     // Where the system thinks playback is (it advances the clock by itself while playing).
-    let expected = lastElapsed + (lastPaused ? 0 : Date().timeIntervalSince(lastPush))
+    let speed = live ? 1 : Double(model.speed)
+    let expected = lastElapsed + (lastPaused ? 0 : Date().timeIntervalSince(lastPush) * speed)
     let drifted = !live && abs(expected - elapsed) > 2
     guard signature != lastSignature || paused != lastPaused || drifted || Date().timeIntervalSince(lastPush) > 30 else {
       return
@@ -237,14 +264,14 @@ final class NowPlaying {
     lastPaused = paused
     lastElapsed = elapsed
     lastPush = Date()
-    if !paused, model.phase == .playing, AVAudioSession.sharedInstance().categoryOptions.contains(.mixWithOthers) { claimSession() }
+    if !paused, !model.userMuted, model.phase == .playing, AVAudioSession.sharedInstance().categoryOptions.contains(.mixWithOthers) { claimSession() }
 
     var info: [String: Any] = [
       MPMediaItemPropertyTitle: title,
       MPMediaItemPropertyArtist: artist,
       MPNowPlayingInfoPropertyIsLiveStream: live,
       MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.video.rawValue,
-      MPNowPlayingInfoPropertyPlaybackRate: paused ? 0.0 : 1.0,
+      MPNowPlayingInfoPropertyPlaybackRate: paused ? 0.0 : live ? 1.0 : Double(model.speed),
       MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
     ]
     if !live {

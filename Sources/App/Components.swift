@@ -253,6 +253,9 @@ enum StreamMenu {
       UIAction(title: "Open channel", image: UIImage(systemName: "person.crop.circle")) { _ in
         Task { @MainActor in app.push(.channel(channel)) }
       },
+      UIAction(title: "Share", image: UIImage(systemName: "square.and.arrow.up")) { _ in
+        Task { @MainActor in TwitchLink.share(TwitchLink.channel(channel.login)) }
+      },
     ]
     return UIMenu(children: items)
   }
@@ -737,8 +740,10 @@ struct ErrorBanner: View {
 /// A tap and a double tap on the same picture. Two quick taps far apart are a tap (SwiftUI takes any
 /// two for a double tap: showing the controls and going straight for a button went full screen).
 private struct TapOrDoubleTap: ViewModifier {
-  let tap: () -> Void
-  let doubleTap: () -> Void
+  /// Told where across it (0 at the left edge to 1 at the right).
+  let tap: (CGFloat) -> Void
+  let doubleTap: (CGFloat) -> Void
+  @State private var frame = CGRect.zero
   /// Where and when the last two landed.
   @State private var recent: [(place: CGPoint, time: Date)] = []
   private static let reach: CGFloat = 60
@@ -749,17 +754,23 @@ private struct TapOrDoubleTap: ViewModifier {
         SpatialTapGesture(count: 2, coordinateSpace: .global).onEnded { second in
           let first = recent.first { Date().timeIntervalSince($0.time) < 0.7 }?.place ?? second.location
           let apart = hypot(second.location.x - first.x, second.location.y - first.y)
-          if apart <= Self.reach { doubleTap() } else { tap() }
+          if apart <= Self.reach { doubleTap(across(second.location)) } else { tap(across(second.location)) }
         }
       )
-      .onTapGesture(perform: tap)
+      .gesture(SpatialTapGesture(coordinateSpace: .global).onEnded { tap(across($0.location)) })
       .simultaneousGesture(
         SpatialTapGesture(coordinateSpace: .global).onEnded { recent = recent.suffix(1) + [($0.location, Date())] })
+      .background(
+        GeometryReader { proxy in
+          Color.clear.onAppear { frame = proxy.frame(in: .global) }.onChange(of: proxy.frame(in: .global)) { frame = $0 }
+        })
   }
+
+  private func across(_ point: CGPoint) -> CGFloat { frame.width > 0 ? (point.x - frame.minX) / frame.width : 0.5 }
 }
 
 extension View {
-  func onTap(_ tap: @escaping () -> Void, double: @escaping () -> Void) -> some View {
+  func onTap(_ tap: @escaping (CGFloat) -> Void, double: @escaping (CGFloat) -> Void) -> some View {
     modifier(TapOrDoubleTap(tap: tap, doubleTap: double))
   }
 }
@@ -850,7 +861,7 @@ struct FollowButton: View {
           .foregroundColor(hearted ? .liveRed : tint)
           .scaleEffect(hearted ? 1.1 : 1)
           .animation(.spring(response: 0.3, dampingFraction: 0.6), value: hearted)
-          .frame(minWidth: 36, minHeight: 36)
+          .frame(minWidth: 44, minHeight: 44)
           .contentShape(Rectangle())
       }
     }

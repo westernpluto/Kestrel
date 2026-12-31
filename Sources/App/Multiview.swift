@@ -456,6 +456,7 @@ struct MultiviewScreen: View {
   @ObservedObject var model: MultiviewModel
   @ObservedObject private var keyboard = KeyboardObserver.shared
   @EnvironmentObject private var app: AppModel
+  @ObservedObject private var sleep = SleepTimer.shared
   @Environment(\.displayScale) private var displayScale
   @AppStorage("multiview.chat") private var chatShown = true
   @AppStorage("multiview.focus") private var focus = false
@@ -934,6 +935,14 @@ struct MultiviewScreen: View {
           showChrome()
         }
       }
+      Menu {
+        SleepTimerMenu(left: sleep.minutesLeft)
+      } label: {
+        Image(systemName: sleep.endsAt == nil ? "ellipsis.circle" : "moon.circle.fill")
+          .font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
+          .shadow(color: .black.opacity(0.5), radius: 3)
+      }
+      .accessibilityLabel("More")
       barButton("plus", label: "Add a stream") { picking = true }
         .disabled(model.isFull)
         .opacity(model.isFull ? 0.4 : 1)

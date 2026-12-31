@@ -56,6 +56,10 @@ final class TwitchAccount: ObservableObject {
   @Published private(set) var hasTurbo: Bool?
 
   private init() {
+    if SampleAccount.on {
+      session = SampleAccount.session
+      return
+    }
     if let data = SecretStore.get("twitch"), let saved = try? JSONDecoder().decode(TwitchAuth.Session.self, from: data) {
       session = saved
       TwitchAuth.shared.update(saved)

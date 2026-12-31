@@ -165,6 +165,8 @@ enum OrientationLock {
   static func isLarge(_ size: CGSize) -> Bool { min(size.width, size.height) >= 600 }
 
   static func playerVisible(_ visible: Bool) {
+    // (From one stream straight to the next: full screen stays as it was.)
+    if visible, playerActive { return }
     playerActive = visible
     forced = nil
     if visible {
@@ -639,8 +641,12 @@ struct PlayerLayout: Equatable {
   var bottomRowExtra = EdgeInsets()
   /// Laid out around iPhone Duo's fold (see `aroundFold`): chat's width is the fold's to set.
   var foldAligned = false
+  /// iPhone Duo standing up like a laptop: the controls on the half that lies on the table, where a
+  /// tap doesn't rock the screen (and clear of the picture).
+  var deck: CGRect?
 
   static let infoHeight: CGFloat = 62
+  static let deckHeight: CGFloat = 156
   /// iPhone Duo's outer screen: iOS keeps a status strip this wide (84 pt) clear along its right
   /// edge (held upright), but only the camera (at its top) and the clock and signal under it are
   /// in it. Wider than any iPhone's landscape inset for the Dynamic Island (59–62 pt).
@@ -1091,7 +1097,9 @@ struct PlayerLayout: Equatable {
     // Portrait, or a large window: the strip at the top of the video's place.
     // (Under a hidden status bar's band, the strip grows by it.)
     let band = strip + max(0, -video.minY)
-    let lost = video.height - band
+    // (Nothing to control: the controls' place goes too.)
+    let lost = video.height - band + (deck?.height ?? 0)
+    out.deck = nil
     out.video = CGRect(x: video.minX, y: video.minY, width: video.width, height: band)
     out.info = info?.offsetBy(dx: 0, dy: -lost)
     out.details = details.map { CGRect(x: $0.minX, y: $0.minY - lost, width: $0.width, height: $0.height + lost) }
@@ -1109,12 +1117,13 @@ struct PlayerLayout: Equatable {
 
   /// iPhone Duo partly folded (the fold, `crease`, in safe-area coordinates): nothing sits across
   /// it. Folded like a book, the video (with its info bar and details) takes one side and chat the
-  /// other; folded like a laptop, the video takes the top half and the info bar and chat the
-  /// bottom. Only with chat beside the video in a large window, not typing: full screen, the
-  /// keyboard and the mini player keep their layouts (small adjustments, not rearranging, as
-  /// Apple's guidelines for iPhone Duo put it).
-  func aroundFold(_ crease: CGRect?, safe: CGSize, insets: EdgeInsets, keyboard: CGFloat) -> PlayerLayout {
-    guard let crease, large, !fullScreen, panelVisible, keyboard == 0, crease.width > 0, crease.height > 0 else { return self }
+  /// other; folded like a laptop, the video takes the top half and the controls, the info bar and
+  /// chat the bottom. Typing (or picking emotes), each stays on its side: chat has its half to
+  /// itself, the picture where it was. (It went back to the flat layout, everything jumping across
+  /// the fold as the keyboard came up.) Full screen and the mini player keep their layouts.
+  func aroundFold(_ crease: CGRect?, safe: CGSize, insets: EdgeInsets, keyboard: CGFloat, picker: CGFloat = 0) -> PlayerLayout {
+    guard let crease, large, !fullScreen, panelVisible, crease.width > 0, crease.height > 0 else { return self }
+    let typing = keyboard > 0 ? keyboard + 14 : 0
     var out = self
     let windowLeft = -insets.leading
     let windowRight = safe.width + insets.trailing
@@ -1130,37 +1139,53 @@ struct PlayerLayout: Equatable {
       let columnRight = chatOnLeft ? windowRight : crease.minX
       let column = columnRight - columnLeft
       let height = windowBottom - windowTop
-      let videoHeight = min((column * 9 / 16).rounded(), max(0, height - Self.infoHeight))
-      out.video = CGRect(x: columnLeft, y: windowTop, width: column, height: videoHeight)
+      // (The keyboard runs under both sides: the picture ends above it.)
+      let room = typing > 0 ? height - keyboard - 8 : height - Self.infoHeight
+      let videoHeight = min((column * 9 / 16).rounded(), max(0, room))
+      let videoWidth = min(column, (videoHeight * 16 / 9).rounded(.up))
+      out.video = CGRect(x: columnLeft + ((column - videoWidth) / 2).rounded(), y: windowTop, width: videoWidth, height: videoHeight)
       let textLeft = max(columnLeft, 0)
       let textWidth = min(columnRight, safe.width) - textLeft
-      out.info = CGRect(x: textLeft, y: out.video.maxY, width: textWidth, height: Self.infoHeight)
-      let detailsTop = out.video.maxY + Self.infoHeight
-      out.details = windowBottom - detailsTop >= 80 ? CGRect(x: textLeft, y: detailsTop, width: textWidth, height: windowBottom - detailsTop) : nil
+      let info = CGRect(x: textLeft, y: out.video.maxY, width: textWidth, height: Self.infoHeight)
+      let textBottom = typing > 0 ? windowBottom - keyboard : windowBottom
+      out.info = info.maxY <= textBottom ? info : nil
+      out.details = textBottom - info.maxY >= 80 ? CGRect(x: textLeft, y: info.maxY, width: textWidth, height: textBottom - info.maxY) : nil
       out.panel = chatOnLeft
         ? CGRect(x: windowLeft, y: windowTop, width: crease.minX - windowLeft, height: height)
         : CGRect(x: crease.maxX, y: windowTop, width: windowRight - crease.maxX, height: height)
       out.panelPadding = EdgeInsets(
-        top: insets.top + 6, leading: chatOnLeft ? insets.leading : 0, bottom: max(0, insets.bottom - 20), trailing: chatOnLeft ? 0 : insets.trailing)
+        top: insets.top + 6, leading: chatOnLeft ? insets.leading : 0, bottom: typing > 0 ? typing : max(0, insets.bottom - 20),
+        trailing: chatOnLeft ? 0 : insets.trailing)
       out.chatOnLeft = chatOnLeft
       out.landscape = true
       out.controls = EdgeInsets(
-        top: max(0, -out.video.minY) + 2, leading: max(0, -columnLeft) + 6, bottom: 2,
-        trailing: max(0, columnRight - safe.width) + 6)
+        top: max(0, -out.video.minY) + 2, leading: max(0, -out.video.minX) + 6, bottom: 2,
+        trailing: max(0, out.video.maxX - safe.width) + 6)
     } else {
-      // Like a laptop: the video above the fold, the info bar and chat below it.
+      // Like a laptop: the video above the fold, everything else below it.
       guard crease.minY > windowTop + 160, crease.maxY < windowBottom - 200 else { return self }
+      let writing = max(typing, picker)
+      // (No room for the message box and a few lines over the keyboard: the flat layout's.)
+      if writing > 0, windowBottom - crease.maxY - writing < 110 { return self }
       let top = crease.minY - windowTop
       let span = windowRight - windowLeft
       let width = min(span, (top * 16 / 9).rounded())
       let height = min(top, (width * 9 / 16).rounded())
       out.video = CGRect(
         x: windowLeft + ((span - width) / 2).rounded(), y: windowTop + ((top - height) / 2).rounded(), width: width, height: height)
-      out.info = CGRect(x: 0, y: crease.maxY, width: safe.width, height: Self.infoHeight)
+      var chatTop = crease.maxY
+      if writing == 0 {
+        let deck = CGRect(x: 0, y: chatTop, width: safe.width, height: Self.deckHeight)
+        out.deck = deck
+        out.info = CGRect(x: 0, y: deck.maxY, width: safe.width, height: Self.infoHeight)
+        chatTop = deck.maxY + Self.infoHeight
+      } else {
+        // (Its controls go back on the picture meanwhile.)
+        out.info = nil
+      }
       out.details = nil
-      let chatTop = crease.maxY + Self.infoHeight
       out.panel = CGRect(x: 0, y: chatTop, width: safe.width, height: max(0, windowBottom - chatTop))
-      out.panelPadding = EdgeInsets(top: 0, leading: 0, bottom: max(0, insets.bottom - 20), trailing: 0)
+      out.panelPadding = EdgeInsets(top: 0, leading: 0, bottom: typing > 0 ? typing : max(0, insets.bottom - 20), trailing: 0)
       out.landscape = false
       out.controls = EdgeInsets(
         top: max(0, -out.video.minY) + 2, leading: max(0, -out.video.minX) + 6, bottom: 2,
@@ -1177,6 +1202,7 @@ struct PlayerLayout: Equatable {
     moved.info = info?.offsetBy(dx: dx, dy: dy)
     moved.panel = panel.offsetBy(dx: dx, dy: dy)
     moved.details = details?.offsetBy(dx: dx, dy: dy)
+    moved.deck = deck?.offsetBy(dx: dx, dy: dy)
     return moved
   }
 
@@ -1320,7 +1346,7 @@ struct PlayerScreen: View {
   @State private var closing = false
   /// Full screen in a large window (iPhone Duo's inner display): the video takes the whole window
   /// instead of the phone being turned.
-  @State private var largeFullScreen = false
+  @State private var largeFullScreen: Bool
   /// The channel is offline: just chat, the video folded into a strip until they're live again.
   @State private var folded: Bool
 
@@ -1338,6 +1364,7 @@ struct PlayerScreen: View {
     var offline = false
     if case .live(let channel) = target { offline = PlayerModel.openedOffline.contains(channel.login.lowercased()) }
     _folded = State(initialValue: offline)
+    _largeFullScreen = State(initialValue: AppModel.shared.opensFullScreen)
   }
 
   /// In landscape, which side the camera is on, from the safe area of this very layout pass: the
@@ -1394,7 +1421,7 @@ struct PlayerScreen: View {
       )
       .aroundFold(
         crease(geometry, large: large)?.offsetBy(dx: insets.leading - layoutInsets.leading, dy: insets.top - layoutInsets.top),
-        safe: layoutSafe, insets: layoutInsets, keyboard: keyboard.overlap)
+        safe: layoutSafe, insets: layoutInsets, keyboard: keyboard.overlap, picker: pickerSpace.height)
       .foldedIf(folded, safe: layoutSafe, insets: layoutInsets)
       .shifted(dx: layoutInsets.leading - insets.leading, dy: layoutInsets.top - insets.top)
       // The layout choice offered on the video, if any.
@@ -1470,6 +1497,17 @@ struct PlayerScreen: View {
             .accessibilityHidden(shrunk)
         }
 
+        if let deck = layout.deck {
+          PlayerControls(
+            model: model, landscape: false, chatOpen: chatOpen, visible: progress == 0, insets: EdgeInsets(), deck: true,
+            minimize: minimize, enterFullScreen: enterFullScreen, exitFullScreen: exitFullScreen, interacted: { _ in })
+            .frame(width: deck.width, height: deck.height)
+            .offset(x: deck.minX, y: deck.minY + progress * 140)
+            .opacity(expandedOpacity)
+            .allowsHitTesting(progress == 0)
+            .accessibilityHidden(shrunk)
+        }
+
         sidePanel(layout, keyboardUp: keyboard.overlap > 0, safeBottom: layoutInsets.bottom)
           .frame(width: layout.panel.width, height: layout.panel.height)
           .background(layout.chatOverlay ? Color.black.opacity(0.55) : landscape ? Color(white: 0.07) : Color.black)
@@ -1517,6 +1555,7 @@ struct PlayerScreen: View {
           largeWindow: layout.large,
           viewersShownElsewhere: layout.details != nil,
           showsStreamer: layout.large && layout.landscape && !layout.fullScreen && layout.info == nil,
+          controlsElsewhere: layout.deck != nil,
           chat: chat,
           layoutToggle: layoutToggle,
           setLayoutToggle: { on in
@@ -1530,21 +1569,8 @@ struct PlayerScreen: View {
             }
           },
           minimize: minimize,
-          enterFullScreen: {
-            if large {
-              dismissKeyboard()
-              withAnimation(Self.spring) { largeFullScreen = true }
-            } else {
-              OrientationLock.force(.landscape)
-            }
-          },
-          exitFullScreen: {
-            if large {
-              withAnimation(Self.spring) { largeFullScreen = false }
-            } else {
-              OrientationLock.force(.portrait)
-            }
-          },
+          enterFullScreen: enterFullScreen,
+          exitFullScreen: exitFullScreen,
           keyboardUp: keyboard.overlap > 0,
           onPull: { dy in
             if dragProgress == nil { dismissKeyboard() }
@@ -1586,6 +1612,13 @@ struct PlayerScreen: View {
             .allowsHitTesting(progress == 0)
             .accessibilityHidden(shrunk)
             .transition(.opacity)
+        }
+
+        if progress == 0, !folded {
+          PlayerKeys(
+            canSkip: { model.canSkipBack }, playPause: model.togglePause, skip: model.skip, mute: model.toggleMute,
+            fullScreen: layout.fullScreen ? exitFullScreen : enterFullScreen,
+            leave: layout.fullScreen ? exitFullScreen : minimize)
         }
 
         // A raid by this channel: counting down, or offered (over the video, or the offline strip).
@@ -1683,6 +1716,7 @@ struct PlayerScreen: View {
     }
     .task {
       orientation.start()
+      app.playerFullScreen = largeFullScreen
       // (Opened straight into the mini player when following a raid from it.)
       OrientationLock.playerVisible(!app.playerMinimized)
       if app.playerMinimized { model.setMaxHeight(480) }
@@ -1716,6 +1750,7 @@ struct PlayerScreen: View {
       guard fold != folded else { return }
       withAnimation(.spring(response: 0.55, dampingFraction: 0.88)) { folded = fold }
     }
+    .onChange(of: largeFullScreen) { app.playerFullScreen = $0 }
     .onChange(of: app.playerMinimized) { minimized in
       // The app is portrait; only the full-screen player turns.
       OrientationLock.playerVisible(!minimized)
@@ -1733,7 +1768,9 @@ struct PlayerScreen: View {
       chat.stop()
       raids.stop()
       // (Multi-view taking over keeps the phone free to turn.)
-      if app.multiview == nil || app.multiviewMinimized { OrientationLock.playerVisible(false) }
+      // (Nor does the next stream's player, open by now: this one's leaving turned it upright.)
+      let next = app.playing != nil && !app.playerMinimized
+      if !next, app.multiview == nil || app.multiviewMinimized { OrientationLock.playerVisible(false) }
     }
   }
 
@@ -1743,6 +1780,24 @@ struct PlayerScreen: View {
     DispatchQueue.main.async {
       guard dragProgress != nil else { return }
       withAnimation(Self.spring) { dragProgress = nil }
+    }
+  }
+
+  /// The app is laid out in a large window (as `body` goes by it).
+  private func enterFullScreen() {
+    if OrientationLock.largeWindow {
+      dismissKeyboard()
+      withAnimation(Self.spring) { largeFullScreen = true }
+    } else {
+      OrientationLock.force(.landscape)
+    }
+  }
+
+  private func exitFullScreen() {
+    if OrientationLock.largeWindow {
+      withAnimation(Self.spring) { largeFullScreen = false }
+    } else {
+      OrientationLock.force(.portrait)
     }
   }
 

@@ -28,10 +28,14 @@ final class CommunityModel: ObservableObject {
     self.channel = channel
   }
 
-  var signedIn: Bool { TwitchAuth.shared.session != nil }
+  var signedIn: Bool { TwitchAuth.shared.session != nil || SampleAccount.on }
 
   func start() {
     guard loop == nil, !channel.login.isEmpty else { return }
+    if SampleAccount.on {
+      (points, poll, prediction) = (SampleAccount.points, SampleAccount.poll, SampleAccount.prediction)
+      return
+    }
     loop = Task { [weak self] in
       var tick = 0
       while !Task.isCancelled {
@@ -56,6 +60,7 @@ final class CommunityModel: ObservableObject {
   // MARK: Points
 
   func refreshPoints() async {
+    guard !SampleAccount.on else { return }
     guard let fresh = try? await TwitchAPI.shared.channelPoints(login: channel.login) else { return }
     points = fresh
     if let claim = fresh.claimID, signedIn, AppSettings.shared.autoClaimPoints { await claimBonus(claim) }
@@ -291,13 +296,23 @@ struct RewardsSheet: View {
       List {
         if let points = community.points {
           Section {
-            HStack {
-              Label("\(points.balance ?? 0) \(points.name)", systemImage: "circle.hexagongrid.fill")
-                .font(.headline)
-              Spacer()
-              if points.claimID != nil {
-                Button("Claim bonus") { Task { await community.claimBonus() } }
-                  .buttonStyle(.borderedProminent)
+            // (The button under it when they don't fit side by side: at large text sizes the number
+            // itself broke in two.)
+            let balance = Label("\(points.balance ?? 0) \(points.name)", systemImage: "circle.hexagongrid.fill").font(.headline)
+            let claim = Button("Claim bonus") { Task { await community.claimBonus() } }.buttonStyle(.borderedProminent)
+            if points.claimID == nil {
+              balance
+            } else {
+              ViewThatFits(in: .horizontal) {
+                HStack {
+                  balance.lineLimit(1).fixedSize()
+                  Spacer()
+                  claim
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                  balance
+                  claim
+                }
               }
             }
           } footer: {
@@ -327,7 +342,7 @@ struct RewardsSheet: View {
       .background(
         RewardTextAlert(reward: asking, text: $text, dismiss: { asking = nil }) { reward in
           let typed = text
-          Task { if await community.redeem(reward, text: typed) { text = "" } }
+          Task { if await community.redeem(reward, text: reward.needsText ? typed : nil) { text = "" } }
         }
         .equatable()
       )
@@ -384,12 +399,9 @@ struct RewardsSheet: View {
   private func rewardRow(_ reward: ChannelReward, balance: Int) -> some View {
     let affordable = balance >= reward.cost
     return Button {
-      if reward.needsText {
-        text = ""
-        asking = reward
-      } else {
-        Task { _ = await community.redeem(reward, text: nil) }
-      }
+      // (Always asked first: points spent don't come back, and a stray tap here spent them.)
+      text = ""
+      asking = reward
     } label: {
       HStack(spacing: 12) {
         RemoteImage(url: reward.imageURL.flatMap(URL.init(string:)), contentMode: .fit)
@@ -444,29 +456,141 @@ private struct BannerButton: View {
   }
 }
 
+/// Whether a banner over chat shows all of it: open to start with, one line while a message is being
+/// written (chat has little room then). Its arrow says otherwise, for whichever of the two it was
+/// tapped in.
+private struct BannerOpen {
+  private var choice: (open: Bool, writing: Bool)?
+
+  func callAsFunction(writing: Bool) -> Bool {
+    if let choice, choice.writing == writing { return choice.open }
+    return !writing
+  }
+
+  mutating func toggle(writing: Bool) { choice = (!self(writing: writing), writing) }
+}
+
+/// What a banner over chat is about, how long is left, and its two buttons: on one line where that
+/// fits, else the words on lines of their own under the rest. (In a chat 200 points wide they were
+/// squeezed into "Do / we / g…".)
+private struct BannerHeader<Left: View>: View {
+  let systemImage: String
+  let tint: Color
+  let title: String
+  let expanded: Bool
+  var toggle: () -> Void
+  var close: () -> Void
+  @ViewBuilder var left: Left
+
+  var body: some View {
+    if expanded {
+      ViewThatFits(in: .horizontal) {
+        row { heading.lineLimit(1) }
+        VStack(alignment: .leading, spacing: 4) {
+          row { EmptyView() }
+          heading.lineLimit(3).fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    } else {
+      row { heading.lineLimit(1) }
+    }
+  }
+
+  private var heading: Text { Text(title).font(.subheadline.weight(.semibold)) }
+
+  private func row<Words: View>(@ViewBuilder _ words: () -> Words) -> some View {
+    HStack(spacing: 6) {
+      Image(systemName: systemImage).foregroundColor(tint)
+      words()
+      Spacer(minLength: 4)
+      left.fixedSize()
+      BannerButton(systemImage: expanded ? "chevron.up" : "chevron.down", label: expanded ? "Show less" : "Show more") {
+        withAnimation(.easeInOut(duration: 0.2)) { toggle() }
+      }
+      BannerButton(systemImage: "xmark", label: "Close", action: close)
+    }
+  }
+}
+
+/// As many side by side as fit, never more than there are: two choices share the whole width.
+/// (SwiftUI's own grid leaves the columns it has no use for empty.)
+struct FilledRows: Layout {
+  var minWidth: CGFloat
+  var spacing: CGFloat
+
+  private func columns(_ width: CGFloat, _ count: Int) -> Int {
+    max(1, min(count, Int((width + spacing) / (minWidth + spacing))))
+  }
+
+  private func place(_ subviews: Subviews, width: CGFloat, _ put: (Int, CGRect) -> Void) -> CGFloat {
+    guard !subviews.isEmpty else { return 0 }
+    let columns = columns(width, subviews.count)
+    let each = (width - spacing * CGFloat(columns - 1)) / CGFloat(columns)
+    var y: CGFloat = 0
+    for start in stride(from: 0, to: subviews.count, by: columns) {
+      let row = start..<min(start + columns, subviews.count)
+      let height = row.map { subviews[$0].sizeThatFits(ProposedViewSize(width: each, height: nil)).height }.max() ?? 0
+      for index in row {
+        put(index, CGRect(x: CGFloat(index - start) * (each + spacing), y: y, width: each, height: height))
+      }
+      y += height + spacing
+    }
+    return y - spacing
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? minWidth
+    return CGSize(width: width, height: place(subviews, width: width) { _, _ in })
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    _ = place(subviews, width: bounds.width) { index, frame in
+      subviews[index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
+    }
+  }
+}
+
+/// A banner's choices, scrolling when chat is too short for all of them (a prediction can have ten).
+private struct BannerChoices<Choices: View>: View {
+  /// The narrowest one may be: as many side by side as that leaves room for.
+  let minWidth: CGFloat
+  @ViewBuilder var choices: Choices
+
+  var body: some View {
+    let grid = FilledRows(minWidth: minWidth, spacing: 6) { choices }
+    ViewThatFits(in: .vertical) {
+      grid
+      ScrollView { grid }
+    }
+  }
+}
+
 struct PollBanner: View {
   @ObservedObject var community: CommunityModel
-  @State private var expanded = true
+  /// The keyboard or the emotes are up.
+  var writing = false
+  @State private var open = BannerOpen()
+  private var expanded: Bool { open(writing: writing) }
 
   var body: some View {
     if let poll = community.poll {
       VStack(alignment: .leading, spacing: 8) {
-        HStack(spacing: 6) {
-          Image(systemName: "chart.bar.fill").foregroundColor(.accentTeal)
-          Text(poll.title).font(.subheadline.weight(.semibold)).lineLimit(expanded ? 3 : 1)
-          Spacer(minLength: 4)
+        BannerHeader(
+          systemImage: "chart.bar.fill", tint: .accentTeal, title: poll.title, expanded: expanded,
+          toggle: { open.toggle(writing: writing) }, close: { community.dismissPoll() }
+        ) {
           if let ends = poll.endsAt, poll.isActive {
             Text(ends, style: .timer).font(.caption.monospacedDigit()).foregroundColor(.secondary)
           } else if !poll.isActive {
             Text("Ended").font(.caption.weight(.semibold)).foregroundColor(.secondary)
           }
-          BannerButton(systemImage: expanded ? "chevron.up" : "chevron.down", label: expanded ? "Show less" : "Show more") {
-            withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
-          }
-          BannerButton(systemImage: "xmark", label: "Close") { community.dismissPoll() }
         }
         if expanded {
-          ForEach(poll.choices) { choice in choiceRow(choice, poll: poll) }
+          // (Side by side where there's the width: on iPhone Duo standing up, a poll in one column
+          // covered all of chat.)
+          BannerChoices(minWidth: 190) {
+            ForEach(poll.choices) { choice in choiceRow(choice, poll: poll) }
+          }
           if poll.isActive, !community.signedIn {
             Text("Sign in to vote").font(.caption).foregroundColor(.secondary)
           } else if poll.isActive, let cost = poll.pointsPerExtraVote, !poll.myChoices.isEmpty {
@@ -505,8 +629,9 @@ struct PollBanner: View {
         }
         .padding(.horizontal, 8)
       }
-      .frame(height: 30)
+      .frame(height: 38)
       .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+      .contentShape(Rectangle().inset(by: -3))
     }
     .buttonStyle(.plain)
     .disabled(!canVote)
@@ -522,28 +647,26 @@ struct PollBanner: View {
 
 struct PredictionBanner: View {
   @ObservedObject var community: CommunityModel
-  @State private var expanded = true
+  var writing = false
+  @State private var open = BannerOpen()
+  private var expanded: Bool { open(writing: writing) }
   @State private var choosing: PredictionAmountDialog.Offer?
 
   var body: some View {
     if let prediction = community.prediction {
       VStack(alignment: .leading, spacing: 8) {
-        HStack(spacing: 6) {
-          Image(systemName: "sparkles").foregroundColor(.yellow)
-          Text(prediction.title).font(.subheadline.weight(.semibold)).lineLimit(expanded ? 3 : 1)
-          Spacer(minLength: 4)
+        BannerHeader(
+          systemImage: "sparkles", tint: .yellow, title: prediction.title, expanded: expanded,
+          toggle: { open.toggle(writing: writing) }, close: { community.dismissPrediction() }
+        ) {
           if prediction.isOpen, let locks = prediction.locksAt, locks > Date() {
             Text(locks, style: .timer).font(.caption.monospacedDigit()).foregroundColor(.secondary)
           } else if !prediction.isOpen {
             Text("Closed").font(.caption.weight(.semibold)).foregroundColor(.secondary)
           }
-          BannerButton(systemImage: expanded ? "chevron.up" : "chevron.down", label: expanded ? "Show less" : "Show more") {
-            withAnimation(.easeInOut(duration: 0.2)) { expanded.toggle() }
-          }
-          BannerButton(systemImage: "xmark", label: "Close") { community.dismissPrediction() }
         }
         if expanded {
-          HStack(spacing: 6) {
+          BannerChoices(minWidth: 110) {
             ForEach(prediction.outcomes) { outcome in outcomeButton(outcome, prediction: prediction) }
           }
           if prediction.myPoints > 0, let mine = prediction.outcomes.first(where: { $0.id == prediction.myOutcome }) {
@@ -596,7 +719,15 @@ struct PredictionBanner: View {
         }
         Text("\(Int((share * 100).rounded()))%  ·  " + (prediction.ratio(outcome).map { String(format: "1:%.2f", $0) } ?? "1:—"))
           .font(.caption2.monospacedDigit())
-        Text("\(Format.points(outcome.points)) · \(outcome.users) people").font(.caption2).foregroundColor(.white.opacity(0.75))
+        // (Always one line, so the two stay the same height in a narrow chat.)
+        HStack(spacing: 3) {
+          Text(Format.points(outcome.points) + " ·")
+          Image(systemName: "person.fill").imageScale(.small)
+          Text(Format.viewers(outcome.users))
+        }
+        .font(.caption2).foregroundColor(.white.opacity(0.75)).lineLimit(1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(Format.points(outcome.points)) points from \(outcome.users) people")
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(8)
@@ -640,7 +771,7 @@ struct PredictionAmountDialog: View, Equatable {
   }
 }
 
-/// A reward's text, asked for (its own view, drawn again only when the reward changes: the
+/// A reward's price to agree to, and its text if it takes one (its own view, drawn again only when the reward changes: the
 /// sheet's points refresh every minute, and the open box flashed with it).
 struct RewardTextAlert: View, Equatable {
   let reward: ChannelReward?
@@ -652,14 +783,16 @@ struct RewardTextAlert: View, Equatable {
 
   var body: some View {
     Color.clear.alert(reward?.title ?? "", isPresented: Binding(get: { reward != nil }, set: { if !$0 { dismiss() } })) {
-      TextField(reward.map { $0.prompt.isEmpty ? "Your message" : $0.prompt } ?? "", text: text)
+      if reward?.needsText == true {
+        TextField(reward.map { $0.prompt.isEmpty ? "Your message" : $0.prompt } ?? "", text: text)
+      }
       Button("Redeem") {
         if let reward { redeem(reward) }
         dismiss()
       }
       Button("Cancel", role: .cancel) { dismiss() }
     } message: {
-      Text(reward.map { "\($0.cost) points" } ?? "")
+      Text(reward.map { "This spends \($0.cost.formatted()) points." } ?? "")
     }
   }
 }

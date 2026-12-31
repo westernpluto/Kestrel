@@ -697,6 +697,11 @@ struct RecordingPlayerScreen: View {
   @State private var controlsVisible = true
   @State private var hideTask: Task<Void, Never>? = nil
   @State private var fill = false
+  /// As in the player: a finger held on the video plays it at double speed, taps on a side skip.
+  @GestureState private var holding = false
+  @State private var lastHold = Date.distantPast
+  @State private var skipped = 0
+  @State private var skippedTask: Task<Void, Never>?
 
   /// Still being recorded (a VOD still downloading plays like a finished video, just shorter).
   private var recording: Bool { store.active[info.id] != nil && info.videoID == nil }
@@ -719,7 +724,8 @@ struct RecordingPlayerScreen: View {
           .ignoresSafeArea()
         Color.black.opacity(0.001)
           .contentShape(Rectangle())
-          .onTap(toggleControls, double: { withAnimation(.easeInOut(duration: 0.25)) { fill.toggle() } })
+          .onTap(tap, double: doubleTap)
+          .simultaneousGesture(hold)
           // (As in the player: once the controls faded, VoiceOver had no way back to them.)
           .accessibilityElement()
           .accessibilityLabel("Video")
@@ -735,6 +741,21 @@ struct RecordingPlayerScreen: View {
           .allowsHitTesting(controlsShown)
           .accessibilityHidden(!controlsShown)
           .animation(.easeInOut(duration: 0.22), value: controlsShown)
+        if skipped != 0 { SkipFlash(seconds: skipped).transition(.opacity) }
+        if playback.isFast {
+          Label("2×", systemImage: "forward.fill")
+            .font(.subheadline.weight(.bold)).foregroundColor(.white)
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.black.opacity(0.55), in: Capsule())
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .padding(.top, 14)
+            .transition(.opacity)
+            .allowsHitTesting(false)
+        }
+        PlayerKeys(
+          canSkip: { true }, playPause: playback.togglePause, skip: playback.skip,
+          mute: { playback.player.isMuted.toggle() },
+          fullScreen: { withAnimation(.easeInOut(duration: 0.25)) { fill.toggle() } }, leave: { dismiss() })
         if let skipNotice {
           Label(skipNotice, systemImage: "forward.end.fill")
             .font(.footnote.weight(.semibold))
@@ -748,6 +769,16 @@ struct RecordingPlayerScreen: View {
         }
       }
       .animation(.easeInOut(duration: 0.25), value: skipNotice)
+      .animation(.easeInOut(duration: 0.15), value: skipped)
+      .animation(.easeInOut(duration: 0.15), value: playback.isFast)
+    }
+    .onChange(of: holding) { down in
+      if !down, playback.isFast { lastHold = Date() }
+      playback.setFast(down)
+      if down, playback.isFast { Haptics.tap() }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: SleepTimer.fired)) { _ in
+      if !playback.isPaused { playback.togglePause() }
     }
     .onChange(of: playback.position) { position in
       // Played across a join (not jumped over by seeking): says what wasn't recorded.
@@ -811,7 +842,7 @@ struct RecordingPlayerScreen: View {
       Button {
         dismiss()
       } label: {
-        Image(systemName: "chevron.down").font(.system(size: 18, weight: .semibold)).frame(width: 40, height: 40)
+        Image(systemName: "chevron.down").font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44)
           .contentShape(Rectangle())
       }
       .accessibilityLabel("Close")
@@ -830,13 +861,14 @@ struct RecordingPlayerScreen: View {
       }
       .lineLimit(1)
       Spacer(minLength: 6)
-      AirPlayButton().frame(width: 40, height: 40)
+      SpeedMenu(speed: playback.speed, pick: { [playback] in playback.setSpeed($0) }, opened: { scheduleHide(after: 12) }).equatable()
+      AirPlayButton().frame(width: 44, height: 44)
       if AVPictureInPictureController.isPictureInPictureSupported() {
         Button {
           playback.togglePictureInPicture()
         } label: {
           Image(systemName: playback.pictureInPictureActive ? "pip.exit" : "pip.enter")
-            .font(.system(size: 18, weight: .semibold)).frame(width: 40, height: 40).contentShape(Rectangle())
+            .font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("Picture in Picture")
       }
@@ -945,7 +977,7 @@ struct RecordingPlayerScreen: View {
           scheduleHide()
         } label: {
           Image(systemName: fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-            .font(.system(size: 17, weight: .semibold)).frame(width: 40, height: 40).contentShape(Rectangle())
+            .font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(fill ? "Fit the picture" : "Fill the screen")
       }
@@ -966,6 +998,37 @@ struct RecordingPlayerScreen: View {
     .accessibilityLabel(label)
   }
 
+  private var hold: some Gesture {
+    LongPressGesture(minimumDuration: 0.45, maximumDistance: 12)
+      .sequenced(before: DragGesture(minimumDistance: 0))
+      .updating($holding) { value, state, _ in
+        if case .second(true, _) = value { state = true }
+      }
+  }
+
+  private func side(_ across: CGFloat) -> Int { across < 0.35 ? -1 : across > 0.65 ? 1 : 0 }
+
+  private func skip(_ side: Int) {
+    playback.skip(by: Double(side) * 10)
+    skipped = (skipped.signum() == side ? skipped : 0) + side * 10
+    skippedTask?.cancel()
+    skippedTask = Task {
+      try? await Task.sleep(nanoseconds: 800_000_000)
+      if !Task.isCancelled { skipped = 0 }
+    }
+  }
+
+  private func tap(_ across: CGFloat) {
+    guard Date().timeIntervalSince(lastHold) > 0.3 else { return }
+    if skipped != 0, side(across) == skipped.signum() { return skip(skipped.signum()) }
+    toggleControls()
+  }
+
+  private func doubleTap(_ across: CGFloat) {
+    if side(across) != 0 { return skip(side(across)) }
+    withAnimation(.easeInOut(duration: 0.25)) { fill.toggle() }
+  }
+
   private func toggleControls() {
     if controlsVisible {
       hideTask?.cancel()
@@ -975,12 +1038,12 @@ struct RecordingPlayerScreen: View {
     }
   }
 
-  private func scheduleHide() {
+  private func scheduleHide(after seconds: Double = 3.5) {
     hideTask?.cancel()
     controlsVisible = true
     guard !UIAccessibility.isVoiceOverRunning, !UIAccessibility.isSwitchControlRunning else { return }
     hideTask = Task {
-      try? await Task.sleep(nanoseconds: 3_500_000_000)
+      try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
       guard !Task.isCancelled else { return }
       controlsVisible = false
     }
@@ -1274,6 +1337,27 @@ final class RecordingPlayback: NSObject, ObservableObject, AVPictureInPictureCon
   }
 
   func skip(by seconds: Double) { seek(to: position + seconds) }
+
+  @Published private(set) var speed: Float = 1
+  @Published private(set) var isFast = false
+
+  func setSpeed(_ value: Float) {
+    speed = value
+    applySpeed()
+  }
+
+  /// Double speed while a finger's held on it.
+  func setFast(_ on: Bool) {
+    guard on != isFast, !on || !isPaused else { return }
+    isFast = on
+    applySpeed()
+  }
+
+  private func applySpeed() {
+    let rate = isFast ? 2 : speed
+    player.defaultRate = rate
+    if player.timeControlStatus != .paused { player.rate = rate }
+  }
 
   /// The newest part recorded (a little back, so it doesn't run straight into the end). Still
   /// recording: a fresh snapshot first, with everything recorded up to now.

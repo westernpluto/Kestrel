@@ -50,6 +50,7 @@ struct RootView: View {
   @EnvironmentObject private var favorites: FavoritesStore
   @EnvironmentObject private var settings: AppSettings
   @ObservedObject private var navigation = AppModel.shared.navigation
+  @ObservedObject private var account = TwitchAccount.shared
 
   /// The player or multi-view fills the screen.
   private var covered: Bool {
@@ -117,6 +118,9 @@ struct RootView: View {
     }
     .background(WindowSizeReporter())
     .background(KeyboardDismisser())
+    .task(id: account.session?.login) {
+      if let login = account.session?.login { await FollowingStore.shared.loadFollows(of: login) }
+    }
     // kestrel://live/<channel> (instant alerts), kestrel://recordings, …
     .onOpenURL { DeepLink.open($0) }
   }

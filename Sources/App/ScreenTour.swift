@@ -10,6 +10,45 @@
 
 import SwiftUI
 
+/// A made-up account, to see what only shows signed in (the message box, points, polls, follows)
+/// without anyone's own: `-KestrelSampleAccount YES`, with `-KestrelSamplePoll YES` or
+/// `-KestrelSamplePrediction YES` for those. Debug builds only. Requests to Twitch stay a guest's
+/// (they go by `TwitchAuth`, which never hears of it), and nothing typed is sent.
+enum SampleAccount {
+  #if DEBUG
+  static let on = UserDefaults.standard.bool(forKey: "KestrelSampleAccount")
+  #else
+  static let on = false
+  #endif
+  static let session = TwitchAuth.Session(token: "", login: "sample_viewer", userID: "0", deviceID: nil)
+
+  static let points = ChannelPoints(
+    channelID: "0", balance: 48_250, claimID: "sample", name: "Channel Points", iconURL: nil, enabled: true,
+    rewards: [("Hydrate", 300, "Take a sip"), ("Highlight my message", 1000, ""), ("Pick the next map", 25_000, "Which one?"), ("Play a game with me", 100_000, "")].map {
+      ChannelReward(
+        id: $0.0, title: $0.0, cost: $0.1, prompt: $0.2, needsText: $0.2.hasSuffix("?"), enabled: true, paused: false, inStock: true,
+        imageURL: nil, color: "#9147FF", cooldownEndsAt: nil)
+    })
+
+  static var poll: ChannelPoll? {
+    guard UserDefaults.standard.bool(forKey: "KestrelSamplePoll") else { return nil }
+    return ChannelPoll(
+      id: "sample", title: "Which map should we play next?", status: "ACTIVE", endsAt: Date().addingTimeInterval(170),
+      choices: [("Customs", 412), ("Lighthouse", 268), ("Streets of Tarkov", 731)].map { .init(id: $0.0, title: $0.0, votes: $0.1) },
+      pointsPerExtraVote: nil, myChoices: [], userID: nil)
+  }
+
+  static var prediction: ChannelPrediction? {
+    guard UserDefaults.standard.bool(forKey: "KestrelSamplePrediction") else { return nil }
+    return ChannelPrediction(
+      id: "sample", title: "Do we get out alive?", status: "ACTIVE", locksAt: Date().addingTimeInterval(95),
+      outcomes: [
+        .init(id: "yes", title: "Yes, easily", users: 1204, points: 3_410_000, color: "BLUE"),
+        .init(id: "no", title: "Not a chance", users: 873, points: 2_120_500, color: "PINK"),
+      ], myOutcome: nil, myPoints: 0)
+  }
+}
+
 enum ScreenTour {
   static var requested: String? { UserDefaults.standard.string(forKey: "KestrelShow") }
 
@@ -18,6 +57,9 @@ enum ScreenTour {
     // `-KestrelLogEcho YES`: the activity log is printed too (read with `simctl launch --console-pty`).
     if UserDefaults.standard.bool(forKey: "KestrelLogEcho") { ActivityLog.shared.echo = true }
     guard let screen = requested else { return }
+    // `-KestrelSleepIn 20`: the sleep timer, in seconds (its menu starts at 15 minutes).
+    let sleep = UserDefaults.standard.double(forKey: "KestrelSleepIn")
+    if sleep > 0 { SleepTimer.shared.set(seconds: sleep) }
     let app = AppModel.shared
     ActivityLog.shared.add("Screen tour: \(screen)")
     switch screen {

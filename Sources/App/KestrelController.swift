@@ -287,9 +287,10 @@ final class KestrelController {
     let away = Date().timeIntervalSince(since)
     // (Picture in Picture opens by itself just after the app has gone.)
     guard away > 1 else { return }
-    if !AppSettings.shared.backgroundAudio, !model.isTile {
+    // (Muted, there's nothing to hear.)
+    if !AppSettings.shared.backgroundAudio || model.userMuted, !model.isTile {
       heldAway = true
-      ActivityLog.shared.add("Kestrel player: background audio is off, so it stops while the app's away")
+      ActivityLog.shared.add("Kestrel player: \(model.userMuted ? "muted" : "background audio is off"), so it stops while the app's away")
       model.setPaused(true)
     } else if away > Self.restAfter, let audioIndex, !engine.pictureResting {
       engine.restPicture(on: audioIndex)

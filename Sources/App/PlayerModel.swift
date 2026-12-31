@@ -219,7 +219,8 @@ final class PlayerModel: ObservableObject {
     didSet {
     }
   }
-  private(set) var userMuted = false
+  /// Muted by hand (the button; multi-view's streams that aren't the one heard).
+  @Published private(set) var userMuted = false
   private var tileMaxHeight: Int?
   private(set) var volume: Float = 1
 
@@ -257,15 +258,59 @@ final class PlayerModel: ObservableObject {
     volume = min(1, max(0, value))
     kestrel?.setVolume(volume)
     player.volume = volume
+    rewindPlayer.volume = volume
+  }
+
+  /// Its page on Twitch: a video's, from where it's playing.
+  var link: URL? {
+    if case .video(let video) = target { return TwitchLink.video(video.id, at: position) }
+    return channel.flatMap { TwitchLink.channel($0.login) }
+  }
+
+  /// The mute button: this stream alone, with other apps' sound free to play meanwhile.
+  func toggleMute() {
+    setMuted(!userMuted)
+    NowPlaying.shared.muteChanged(self)
   }
 
   func setMuted(_ muted: Bool) {
-    userMuted = muted
+    if userMuted != muted { userMuted = muted }
+    rewindPlayer.isMuted = muted
     if let kestrel {
       kestrel.setMuted(muted)
       return
     }
     player.isMuted = muted || mutedForAd
+  }
+
+  // MARK: - How fast
+
+  /// A past broadcast, or going back in a live one: it can be skipped through and sped up.
+  var isRecorded: Bool { !isLive || isRewinding }
+  /// How fast recorded video plays (kept for this video only).
+  @Published private(set) var speed: Float = 1
+  /// A finger held on the video: double speed until it's lifted.
+  @Published private(set) var isFast = false
+
+  func setSpeed(_ value: Float) {
+    speed = value
+    applySpeed()
+    NowPlaying.shared.update(self)
+  }
+
+  func setFast(_ on: Bool) {
+    guard on != isFast, !on || (isRecorded && !isPaused) else { return }
+    isFast = on
+    applySpeed()
+  }
+
+  /// (Playing on after a pause or a seek goes at `defaultRate`.)
+  private func applySpeed() {
+    let rate = isFast ? 2 : speed
+    for each in [player, rewindPlayer] {
+      each.defaultRate = each === player && isLive ? 1 : rate
+      if each.timeControlStatus != .paused, each !== player || !isLive { each.rate = rate }
+    }
   }
 
   /// The tallest picture worth fetching for how big it's shown (nil: any).
@@ -301,7 +346,7 @@ final class PlayerModel: ObservableObject {
     guard session == nil, phase == .loading, !stopped else { return }
     // Opened for chat while offline: nothing plays yet, so other apps' audio carries on.
     if !expectsOffline {
-      try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+      try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: userMuted && !isTile ? .mixWithOthers : [])
       try? AVAudioSession.sharedInstance().setActive(true)
     }
     if !isTile { NowPlaying.shared.attach(self) }

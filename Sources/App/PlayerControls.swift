@@ -33,6 +33,8 @@ struct PlayerVideoArea: View {
   var viewersShownElsewhere = false
   /// Theater mode: the streamer's picture and name go on the video (nothing else shows them).
   var showsStreamer = false
+  /// The controls are on their own below (iPhone Duo standing up like a laptop).
+  var controlsElsewhere = false
   /// For the chat overlay in full screen.
   var chat: ChatController? = nil
   /// A layout choice offered on the video, where one applies (theater mode, chat over video).
@@ -53,6 +55,7 @@ struct PlayerVideoArea: View {
   /// The video's drag is in progress (reset by SwiftUI however the touch ends, taken away too).
   @GestureState private var swipeActive = false
   @EnvironmentObject private var settings: AppSettings
+  @EnvironmentObject private var app: AppModel
   @AppStorage("chatOverlay") private var chatOverlay = false
   @State private var controlsVisible = true
   @State private var hideTask: Task<Void, Never>? = nil
@@ -61,6 +64,14 @@ struct PlayerVideoArea: View {
   @State private var pulling = false
   /// This swipe put the keyboard away; the rest of it does nothing.
   @State private var swipeTookKeyboard = false
+  /// A finger resting on the video (double speed while it does).
+  @GestureState private var holding = false
+  @State private var lastHold = Date.distantPast
+  /// Seconds skipped by tapping one side, adding up while the taps go on.
+  @State private var skipped = 0
+  @State private var skippedTask: Task<Void, Never>?
+  /// The other streams along the bottom of full screen.
+  @State private var trayOpen = false
 
   /// Full screen with chat put away: a small see-through chat can lie over the video instead.
   private var overlayAvailable: Bool { landscape && !chatOpen && chat != nil }
@@ -103,16 +114,17 @@ struct PlayerVideoArea: View {
       // Gestures live on this layer, under everything that can be tapped.
       Color.black.opacity(0.001)
         .contentShape(Rectangle())
-        .onTap(toggleControls, double: doubleTap)
+        .onTap(tap, double: doubleTap)
         .gesture(swipe)
         .simultaneousGesture(zoom)
+        .simultaneousGesture(hold)
         // Keyed to the minimized state, not the animation, so a pull in progress keeps its touch.
         .allowsHitTesting(!minimized)
         // (VoiceOver had nothing to touch here: once the controls faded, there was no way back.)
         .accessibilityElement()
         .accessibilityLabel("Video")
-        .accessibilityHint(controlsShown ? "Hides the controls" : "Shows the controls")
-        .accessibilityAddTraits(.isButton)
+        .accessibilityHint(controlsElsewhere ? "" : controlsShown ? "Hides the controls" : "Shows the controls")
+        .accessibilityAddTraits(controlsElsewhere ? [] : .isButton)
         .accessibilityAction(.default, toggleControls)
       if let audioOnly = model.audioOnly, model.phase == .playing, !model.coveringAd {
         AudioOnlyCard(state: audioOnly, compact: !landscape && !chatOpen)
@@ -152,14 +164,39 @@ struct PlayerVideoArea: View {
           .clipped()
           .transition(.opacity)
       }
-      PlayerControls(
-        model: model, landscape: landscape, chatOpen: chatOpen, visible: controlsShown && chromeVisible && !pulling,
-        insets: controlInsets, pictureInsets: pictureInsets, topBarExtra: topBarExtra, bottomRowExtra: bottomRowExtra,
-        viewersShownElsewhere: viewersShownElsewhere, showsStreamer: showsStreamer,
-        layoutToggle: layoutToggle?.chatOverVideo == true ? nil : layoutToggle, setLayoutToggle: setLayoutToggle,
-        chatMode: landscape ? chatMode : nil, chatModes: chatModes, setChatMode: setChatMode,
-        minimize: minimize, enterFullScreen: enterFullScreen, exitFullScreen: exitFullScreen,
-        interacted: { scheduleHide(after: $0) })
+      if !controlsElsewhere {
+        PlayerControls(
+          model: model, landscape: landscape, chatOpen: chatOpen, visible: controlsShown && chromeVisible && !pulling && !trayOpen,
+          insets: controlInsets, pictureInsets: pictureInsets, topBarExtra: topBarExtra, bottomRowExtra: bottomRowExtra,
+          viewersShownElsewhere: viewersShownElsewhere, showsStreamer: showsStreamer,
+          layoutToggle: layoutToggle?.chatOverVideo == true ? nil : layoutToggle, setLayoutToggle: setLayoutToggle,
+          chatMode: landscape ? chatMode : nil, chatModes: chatModes, setChatMode: setChatMode,
+          showTray: trayAvailable ? { setTray(true) } : nil,
+          minimize: minimize, enterFullScreen: enterFullScreen, exitFullScreen: exitFullScreen,
+          interacted: { scheduleHide(after: $0) })
+      }
+      if skipped != 0 {
+        SkipFlash(seconds: skipped)
+          .padding(.leading, controlInsets.leading).padding(.trailing, controlInsets.trailing)
+          .transition(.opacity)
+      }
+      if model.isFast {
+        Label("2×", systemImage: "forward.fill")
+          .font(.subheadline.weight(.bold)).foregroundColor(.white)
+          .padding(.horizontal, 14).padding(.vertical, 8)
+          .background(.black.opacity(0.55), in: Capsule())
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+          .padding(.top, controlInsets.top + 10)
+          .transition(.opacity)
+          .allowsHitTesting(false)
+      }
+      if trayOpen, trayAvailable, chromeVisible, let channel = model.channel {
+        ChannelTray(
+          watching: channel.id, category: model.stream?.category, insets: controlInsets,
+          pick: { app.playing = .live($0) }, close: { setTray(false) })
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+      }
       if let resumed = model.resumedAt, chromeVisible {
         resumeNotice(resumed)
           .padding(.leading, controlInsets.leading + 8)
@@ -178,6 +215,16 @@ struct PlayerVideoArea: View {
       }
     }
     .clipped()
+    .animation(.easeInOut(duration: 0.15), value: skipped)
+    .animation(.easeInOut(duration: 0.15), value: model.isFast)
+    .onChange(of: holding) { down in
+      // (Only where it does something: on a live stream, resting before a swipe called it off.)
+      if !down, model.isFast { lastHold = Date() }
+      model.setFast(down)
+      if down, model.isFast { Haptics.tap() }
+    }
+    // (Out of full screen, or the stream ended: nothing left to pick over.)
+    .onChange(of: trayAvailable) { if !$0 { trayOpen = false } }
     .animation(.easeInOut(duration: 0.25), value: model.currentMutedPart)
     .onAppear { scheduleHide(after: 3.5) }
     // A pull the system took over (Notification Center, Control Center) never ends: start the next
@@ -200,7 +247,17 @@ struct PlayerVideoArea: View {
     }
   }
 
-  private var controlsShown: Bool { controlsVisible || model.isPaused || model.phase != .playing }
+  private var controlsShown: Bool { !controlsElsewhere && (controlsVisible || model.isPaused || model.phase != .playing) }
+
+  private var trayAvailable: Bool { landscape && model.isLive }
+
+  private func setTray(_ open: Bool) {
+    withAnimation(.spring(response: 0.35, dampingFraction: 0.88)) { trayOpen = open }
+    if open {
+      hideTask?.cancel()
+      controlsVisible = false
+    }
+  }
 
   /// "Muted · 1:12 left · Skip": a part Twitch muted for copyright, offered to skip.
   private func skipMutedNotice(_ part: ClosedRange<Double>) -> some View {
@@ -347,7 +404,7 @@ struct PlayerVideoArea: View {
     DragGesture(minimumDistance: 14, coordinateSpace: .global)
       .updating($swipeActive) { _, active, _ in active = true }
       .onChanged { value in
-        guard !landscape || largeWindow, !swipeTookKeyboard, Date().timeIntervalSince(lastPinch) > 0.5 else { return }
+        guard !landscape || largeWindow, !swipeTookKeyboard, !model.isFast, !trayOpen, Date().timeIntervalSince(lastPinch) > 0.5 else { return }
         let dx = value.translation.width, dy = value.translation.height
         // (From the very top edge of the screen it's the system's: Notification Center.)
         if pulling || (dy > 8 && dy > abs(dx) * 1.2 && value.startLocation.y > PlayerScreen.systemEdge) {
@@ -373,9 +430,13 @@ struct PlayerVideoArea: View {
           onPullEnd(dy, value.predictedEndTranslation.height)
           return
         }
-        guard Date().timeIntervalSince(lastPinch) > 0.5 else { return }
+        guard Date().timeIntervalSince(lastPinch) > 0.5, !model.isFast, Date().timeIntervalSince(lastHold) > 0.3 else { return }
         if abs(dy) > abs(dx) {
-          if dy > 70, landscape {
+          if trayOpen {
+            if dy > 40 { setTray(false) }
+          } else if dy < -60, trayAvailable {
+            setTray(true)
+          } else if dy > 70, landscape {
             exitFullScreen()
           } else if dy < -70, !landscape, !sideChat {
             enterFullScreen()
@@ -401,7 +462,44 @@ struct PlayerVideoArea: View {
       }
   }
 
-  private func doubleTap() {
+  /// Resting a finger on recorded video: double speed until it's lifted, as in YouTube and Twitch.
+  private var hold: some Gesture {
+    LongPressGesture(minimumDuration: 0.45, maximumDistance: 12)
+      .sequenced(before: DragGesture(minimumDistance: 0))
+      .updating($holding) { value, state, _ in
+        if case .second(true, _) = value { state = true }
+      }
+  }
+
+  /// Which side of the video a tap skips from: -1, 1, or 0 in the middle (and while watching live).
+  private func side(_ across: CGFloat) -> Int {
+    guard model.isRecorded else { return 0 }
+    return across < 0.35 ? -1 : across > 0.65 ? 1 : 0
+  }
+
+  /// Ten seconds more on that side.
+  private func skip(_ side: Int) {
+    model.skip(by: Double(side) * 10)
+    skipped = (skipped.signum() == side ? skipped : 0) + side * 10
+    skippedTask?.cancel()
+    skippedTask = Task {
+      try? await Task.sleep(nanoseconds: 800_000_000)
+      if !Task.isCancelled { skipped = 0 }
+    }
+  }
+
+  private func tap(_ across: CGFloat) {
+    // (The finger that held it at double speed, lifted.)
+    guard Date().timeIntervalSince(lastHold) > 0.3 else { return }
+    if trayOpen { return setTray(false) }
+    // Tapping on after a double tap skips on.
+    if skipped != 0, side(across) == skipped.signum() { return skip(skipped.signum()) }
+    toggleControls()
+  }
+
+  private func doubleTap(_ across: CGFloat) {
+    if trayOpen { return setTray(false) }
+    if side(across) != 0 { return skip(side(across)) }
     if landscape {
       withAnimation(.easeInOut(duration: 0.25)) { model.setFill(!model.fillsScreen) }
     } else {
@@ -412,6 +510,7 @@ struct PlayerVideoArea: View {
   private func toggleControls() {
     // A tap on the video also puts the keyboard away.
     Keyboard.dismiss()
+    guard !controlsElsewhere else { return }
     if controlsVisible {
       hideTask?.cancel()
       controlsVisible = false
@@ -489,6 +588,11 @@ struct PlayerControls: View {
   var chatMode: ChatMode? = nil
   var chatModes: [ChatMode] = []
   var setChatMode: (ChatMode) -> Void = { _ in }
+  /// Other streams, in full screen (nil: not offered here).
+  var showTray: (() -> Void)? = nil
+  /// On their own, not over the video (iPhone Duo standing up like a laptop): the same controls, in
+  /// rows, always there.
+  var deck = false
   var minimize: () -> Void
   var enterFullScreen: () -> Void
   var exitFullScreen: () -> Void
@@ -496,6 +600,7 @@ struct PlayerControls: View {
   var interacted: (Double) -> Void
   @EnvironmentObject private var settings: AppSettings
   @EnvironmentObject private var app: AppModel
+  @ObservedObject private var sleep = SleepTimer.shared
   /// While dragging the seek bar everything else steps aside for the preview.
   @State private var scrubbing = false
   /// A word on what a button just did (icons alone didn't say).
@@ -504,43 +609,39 @@ struct PlayerControls: View {
 
   var body: some View {
     ZStack {
-      LinearGradient(
-        colors: [.black.opacity(0.6), .clear, .clear, .black.opacity(0.72)], startPoint: .top, endPoint: .bottom
-      )
-      .allowsHitTesting(false)
-      VStack(spacing: 0) {
-        topBar
-          .padding(topBarExtra)
-          .opacity(scrubbing ? 0 : 1)
-        Spacer(minLength: 0)
-        bottomBar
-      }
-      .padding(insets)
-      .animation(.easeInOut(duration: 0.15), value: scrubbing)
-      if model.phase == .playing && !model.coveringAd && !scrubbing {
-        let skips = model.canSkipBack || model.canSkipForward
-        HStack(spacing: landscape ? 44 : 28) {
-          if skips {
-            skipButton(-10).opacity(model.canSkipBack ? 1 : 0).disabled(!model.canSkipBack)
-          }
-          Button {
-            model.togglePause()
-            interacted(3.5)
-          } label: {
-            Image(systemName: model.isPaused ? "play.fill" : "pause.fill")
-              .font(.system(size: landscape ? 34 : 28, weight: .semibold))
-              .frame(width: 64, height: 64)
-              .background(.black.opacity(0.35), in: Circle())
-          }
-          .buttonStyle(PressableStyle(scale: 0.88))
-          .accessibilityLabel(model.isPaused ? "Play" : "Pause")
-          if skips {
-            // Kept in place (invisible) when there's nowhere to go, so pause stays centred.
-            skipButton(10).opacity(model.canSkipForward ? 1 : 0).disabled(!model.canSkipForward)
+      if deck {
+        VStack(spacing: 0) {
+          topBar
+          Spacer(minLength: 0)
+          seekBar
+          Spacer(minLength: 0)
+          ZStack {
+            bottomRow
+            transport
           }
         }
-        // Centred on the picture, not the area around it.
-        .padding(pictureInsets)
+        .padding(.horizontal, 6)
+      } else {
+        LinearGradient(
+          colors: [.black.opacity(0.6), .clear, .clear, .black.opacity(0.72)], startPoint: .top, endPoint: .bottom
+        )
+        .allowsHitTesting(false)
+        VStack(spacing: 0) {
+          topBar
+            .padding(topBarExtra)
+            .opacity(scrubbing ? 0 : 1)
+          Spacer(minLength: 0)
+          VStack(spacing: 2) {
+            seekBar
+            bottomRow
+          }
+        }
+        .padding(insets)
+        .animation(.easeInOut(duration: 0.15), value: scrubbing)
+        if !scrubbing {
+          // Centred on the picture, not the area around it.
+          transport.padding(pictureInsets)
+        }
       }
       if let hint {
         Text(hint)
@@ -563,6 +664,37 @@ struct PlayerControls: View {
     // (Two rows of buttons on a small picture: past this the text pushed them off it.)
     .dynamicTypeSize(...DynamicTypeSize.xxLarge)
   }
+
+  /// Back, play or pause, forward.
+  @ViewBuilder
+  private var transport: some View {
+    if model.phase == .playing && !model.coveringAd {
+      let skips = model.canSkipBack || model.canSkipForward
+      HStack(spacing: landscape ? 44 : deck ? 16 : 28) {
+        if skips {
+          skipButton(-10).opacity(model.canSkipBack ? 1 : 0).disabled(!model.canSkipBack)
+        }
+        Button {
+          model.togglePause()
+          interacted(3.5)
+        } label: {
+          Image(systemName: model.isPaused ? "play.fill" : "pause.fill")
+            .font(.system(size: landscape ? 34 : 28, weight: .semibold))
+            .frame(width: deck ? 56 : 64, height: deck ? 56 : 64)
+            .background(circle, in: Circle())
+        }
+        .buttonStyle(PressableStyle(scale: 0.88))
+        .accessibilityLabel(model.isPaused ? "Play" : "Pause")
+        if skips {
+          // Kept in place (invisible) when there's nowhere to go, so pause stays centred.
+          skipButton(10).opacity(model.canSkipForward ? 1 : 0).disabled(!model.canSkipForward)
+        }
+      }
+    }
+  }
+
+  /// Behind the round buttons: dark over a picture, light on black.
+  private var circle: Color { deck ? .white.opacity(0.12) : .black.opacity(0.35) }
 
   private var topBar: some View {
     HStack(spacing: 2) {
@@ -600,6 +732,9 @@ struct PlayerControls: View {
         // This stream and others at once.
         button("rectangle.split.2x2", label: "Multi-view: watch with other streams") { app.openMultiview([channel]) }
       }
+      if model.isRecorded {
+        SpeedMenu(speed: model.speed, pick: { [model] in model.setSpeed($0) }, opened: { [interacted] in interacted(12) }).equatable()
+      }
       // UIKit's AirPlay button takes touches whatever SwiftUI says: only there while the controls
       // show (hidden in the mini player, it caught taps meant for the app beside it).
       if visible {
@@ -616,13 +751,19 @@ struct PlayerControls: View {
       if model.menuQualities.count > 1 {
         QualityMenu(
           qualities: model.menuQualities, selected: model.menuSelectedQuality,
-          // (Only Kestrel's player can: Apple's plays past broadcasts.)
-          evensOut: model.kestrelEngine == nil || model.isRewinding ? nil : settings.audioCompressor,
-          select: { [model] in model.selectQuality($0) }, setEvensOut: { [settings] in settings.audioCompressor = $0 },
-          opened: { [interacted] in interacted(12) }
+          select: { [model] in model.selectQuality($0) }, opened: { [interacted] in interacted(12) }
         )
         .equatable()
       }
+      PlayerMoreMenu(
+        sleepIn: sleep.minutesLeft,
+        // (Only Kestrel's player can: Apple's plays past broadcasts.)
+        evensOut: model.kestrelEngine == nil || model.isRewinding ? nil : settings.audioCompressor,
+        showsStats: settings.showVideoStats,
+        setEvensOut: { [settings] in settings.audioCompressor = $0 }, setStats: { [settings] in settings.showVideoStats = $0 },
+        share: { [model] in TwitchLink.share(model.link) }, said: { show($0) }, opened: { [interacted] in interacted(12) }
+      )
+      .equatable()
     }
   }
 
@@ -633,58 +774,62 @@ struct PlayerControls: View {
     }
   }
 
-  private var bottomBar: some View {
-    VStack(spacing: 2) {
-      seekBar
-      HStack(spacing: 10) {
-        // As much about the stream as fits beside the buttons (which always fit): when room runs
-        // short the ad badge shrinks to its icon, then the time live goes, then the viewer count,
-        // then the latency. Nothing is ever squeezed onto a second line.
-        ViewThatFits(in: .horizontal) {
-          stats(0)
-          stats(1)
-          stats(2)
-          stats(3)
-          stats(4)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // Layout switches live on the video, where they apply.
-        if let layoutToggle {
-          button(
-            layoutToggle.isOn ? layoutToggle.onImage : layoutToggle.systemImage,
-            label: layoutToggle.isOn ? "\(layoutToggle.title) off" : layoutToggle.title, highlighted: layoutToggle.isOn
-          ) { setLayoutToggle(!layoutToggle.isOn) }
-        }
-        if model.isLive, !model.isRewinding, let channel = model.channel, !channel.login.isEmpty {
-          RecordButton(
-            channel: channel, stream: { [model] in model.stream }, options: RecordQuality.options(from: model.qualities.map(\.label)),
-            said: { show($0) }, opened: { [interacted] in interacted(12) })
-        } else if case .video(let video) = model.target {
-          SaveVideoButton(video: video, opened: { [interacted] in interacted(12) })
-        }
-        if let chatMode {
-          chatMenu(chatMode)
-        }
-        // A VOD's chapters (where its category changed): pick one to go there.
-        if !model.isLive, model.chapters.count > 1 {
-          ChaptersMenu(chapters: model.chapters, position: model.position) { time in
-            interacted(4)
-            model.seek(to: time)
-          }
-          .equatable()
-        }
-        button(
-          landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-          label: landscape ? "Exit full screen" : "Full screen"
-        ) {
-          landscape ? exitFullScreen() : enterFullScreen()
-        }
+  private var bottomRow: some View {
+    HStack(spacing: 4) {
+      // As much about the stream as fits beside the buttons (which always fit): when room runs
+      // short the ad badge shrinks to its icon, then the time live goes, then the viewer count,
+      // then the latency. Nothing is ever squeezed onto a second line.
+      ViewThatFits(in: .horizontal) {
+        stats(0)
+        stats(1)
+        stats(2)
+        stats(3)
+        stats(4)
       }
-      .padding(bottomRowExtra)
-      .font(.caption.monospacedDigit())
-      .labelStyle(StatLabelStyle())
-      .foregroundColor(.white)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      button(model.userMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", label: model.userMuted ? "Unmute" : "Mute", highlighted: model.userMuted) {
+        model.toggleMute()
+        show(model.userMuted ? "Muted" : "Sound on")
+      }
+      // Layout switches live on the video, where they apply.
+      if let layoutToggle {
+        button(
+          layoutToggle.isOn ? layoutToggle.onImage : layoutToggle.systemImage,
+          label: layoutToggle.isOn ? "\(layoutToggle.title) off" : layoutToggle.title, highlighted: layoutToggle.isOn
+        ) { setLayoutToggle(!layoutToggle.isOn) }
+      }
+      if model.isLive, !model.isRewinding, let channel = model.channel, !channel.login.isEmpty {
+        RecordButton(
+          channel: channel, stream: { [model] in model.stream }, options: RecordQuality.options(from: model.qualities.map(\.label)),
+          said: { show($0) }, opened: { [interacted] in interacted(12) })
+      } else if case .video(let video) = model.target {
+        SaveVideoButton(video: video, opened: { [interacted] in interacted(12) })
+      }
+      if let chatMode {
+        chatMenu(chatMode)
+      }
+      if let showTray {
+        button("rectangle.stack", label: "Other streams", action: showTray)
+      }
+      // A VOD's chapters (where its category changed): pick one to go there.
+      if !model.isLive, model.chapters.count > 1 {
+        ChaptersMenu(chapters: model.chapters, position: model.position) { time in
+          interacted(4)
+          model.seek(to: time)
+        }
+        .equatable()
+      }
+      button(
+        landscape ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+        label: landscape ? "Exit full screen" : "Full screen"
+      ) {
+        landscape ? exitFullScreen() : enterFullScreen()
+      }
     }
+    .padding(bottomRowExtra)
+    .font(.caption.monospacedDigit())
+    .labelStyle(StatLabelStyle())
+    .foregroundColor(.white)
   }
 
   /// The stream's numbers, from all of them (0) down to just the essentials (4).
@@ -795,6 +940,9 @@ struct PlayerControls: View {
         }
       }
       .animation(.easeInOut(duration: 0.2), value: atLiveEdge)
+      // (The badge alone was 18 points tall: easy to miss.)
+      .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+      .contentShape(Rectangle())
     }
     .accessibilityLabel(model.isRewinding ? "Back to live" : "Jump to live")
     .accessibilityValue(model.latency.map { String(format: "%.1f seconds behind", $0) } ?? "")
@@ -834,13 +982,12 @@ struct PlayerControls: View {
       Image(systemName: seconds < 0 ? "gobackward.10" : "goforward.10")
         .font(.system(size: landscape ? 25 : 21, weight: .semibold))
         .frame(width: 50, height: 50)
-        .background(.black.opacity(0.3), in: Circle())
+        .background(circle, in: Circle())
     }
     .buttonStyle(PressableStyle(scale: 0.88))
     .accessibilityLabel(seconds < 0 ? "Back 10 seconds" : "Forward 10 seconds")
   }
 
-  /// Where chat goes, in one place (it used to be two look-alike buttons).
   /// Where chat goes, in one place (it used to be two look-alike buttons). Built from plain
   /// values so it only redraws when they change: rebuilt with every stats update while open, its
   /// text flickered.
@@ -1106,7 +1253,7 @@ struct ChaptersMenu: View, Equatable {
     } label: {
       Image(systemName: "list.bullet.rectangle")
         .font(.system(size: 18, weight: .semibold))
-        .frame(width: 40, height: 40)
+        .frame(width: 44, height: 44)
         .contentShape(Rectangle())
     }
     .accessibilityLabel("Chapters")
@@ -1615,14 +1762,10 @@ enum ChatMode: Hashable {
 struct QualityMenu: View, Equatable {
   var qualities: [PlayerModel.Quality]
   var selected: Int?
-  /// Loud moments brought down, quiet ones up (nil: not here). It had a button of its own on the
-  /// video, a waveform nobody could read, beside Record.
-  var evensOut: Bool?
   var select: (PlayerModel.Quality) -> Void
-  var setEvensOut: (Bool) -> Void = { _ in }
   var opened: () -> Void
 
-  static func == (a: Self, b: Self) -> Bool { a.qualities == b.qualities && a.selected == b.selected && a.evensOut == b.evensOut }
+  static func == (a: Self, b: Self) -> Bool { a.qualities == b.qualities && a.selected == b.selected }
 
   /// "Auto", "1080p60": as short as it says it all.
   private var label: String {
@@ -1639,20 +1782,8 @@ struct QualityMenu: View, Equatable {
         // (Auto first: it's what most want, and it was at the far end.)
         ForEach(qualities.filter { $0.id == nil } + qualities.filter { $0.id != nil }) { Text($0.label).tag($0.id) }
       }
-      if let evensOut {
-        Section("Sound") {
-          Toggle(isOn: Binding(get: { evensOut }, set: setEvensOut)) { Label("Even out loud and quiet", systemImage: "waveform") }
-        }
-      }
     } label: {
-      Text(label)
-        .font(.footnote.weight(.bold))
-        .lineLimit(1)
-        .fixedSize()
-        .padding(.horizontal, 9).padding(.vertical, 5)
-        .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .frame(minWidth: 44, minHeight: 44)
-        .contentShape(Rectangle())
+      MenuPill(text: label)
     }
     .accessibilityLabel("Quality")
     .accessibilityValue(label)

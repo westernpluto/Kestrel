@@ -669,6 +669,18 @@ final class FollowingStore: ObservableObject {
     }
   }
 
+  /// Whose follows were loaded last.
+  private var followsOf: String?
+
+  /// Signed in: who you follow, whichever section the app opened on. (Loaded only by the Following
+  /// tab, every heart was empty until it had been opened once.)
+  func loadFollows(of login: String) async {
+    guard followsOf != login else { return }
+    // (One already under way may do; from before signing in, it doesn't.)
+    await refresh()
+    if followsOf != login { await refresh(force: true) }
+  }
+
   /// Runs one refresh at a time; a pull to refresh waits for the one already running.
   func refresh(force: Bool = false) async {
     if let current {
@@ -723,9 +735,15 @@ final class FollowingStore: ObservableObject {
     var offlineByID: [String: OfflineChannel] = [:]
     var problem: String?
 
-    if TwitchAccount.shared.session != nil {
+    if SampleAccount.on {
+      for stream in (try? await TwitchAPI.shared.topStreams(first: 12).items) ?? [] { liveByID[stream.channel.id] = stream }
+      twitchFollowIDs = Set(liveByID.keys)
+      followsOf = SampleAccount.session.login
+    } else if TwitchAccount.shared.session != nil {
       do {
+        let login = TwitchAccount.shared.session?.login
         let follows = try await TwitchAPI.shared.followedChannels()
+        followsOf = login
         var ids = Set(follows.map(\.id))
         recentChanges = recentChanges.filter { Date().timeIntervalSince($0.value.at) < 120 }
         for (id, change) in recentChanges {
@@ -745,6 +763,7 @@ final class FollowingStore: ObservableObject {
       }
     } else {
       twitchFollowIDs = []
+      followsOf = nil
     }
 
     let hearted = FavoritesStore.shared.channels.filter { liveByID[$0.id] == nil && offlineByID[$0.id] == nil }

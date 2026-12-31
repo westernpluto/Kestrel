@@ -585,9 +585,11 @@ final class ChatController: ObservableObject {
     } else {
       line = "PRIVMSG #\(channel.login.lowercased()) :\(text)"
     }
-    socket.send(.string(line)) { [weak self] error in
-      guard let error, let chat = self else { return }
-      Task { @MainActor in chat.enqueue(ChatMessage(notice: "Couldn't send: \(error.localizedDescription)")) }
+    if !SampleAccount.on {
+      socket.send(.string(line)) { [weak self] error in
+        guard let error, let chat = self else { return }
+        Task { @MainActor in chat.enqueue(ChatMessage(notice: "Couldn't send: \(error.localizedDescription)")) }
+      }
     }
     let echo = ChatMessage(sent: text, userState: userState, login: login, emoteIDs: twitchEmoteIDs)
     lastSent = (echo.id, raw, Date())
@@ -740,6 +742,7 @@ final class ChatController: ObservableObject {
         attempt = 0
       case "366":
         status = .connected
+        if SampleAccount.on { (signedInLogin, canSend) = (SampleAccount.session.login, true) }
       case "ROOMSTATE":
         status = .connected
         room.merge(irc.tags) { _, new in new }
@@ -1762,35 +1765,42 @@ struct ChatPanel: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      ZStack(alignment: .top) {
-        ChatMessagesView(chat: chat, onMention: account.session == nil ? nil : { login in
-          draft = "@\(login) " + draft
-          focused = true
-        }, active: active)
-        // The oldest line in view fades out at the top instead of being cut off by a hard edge.
-        .mask(
-          VStack(spacing: 0) {
-            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 14)
-            Color.black
-          }
-        )
+      ChatMessagesView(chat: chat, onMention: account.session == nil ? nil : { login in
+        draft = "@\(login) " + draft
+        focused = true
+      }, active: active)
+      // The oldest line in view fades out at the top instead of being cut off by a hard edge.
+      .mask(
+        VStack(spacing: 0) {
+          LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 14)
+          Color.black
+        }
+      )
+      // (Over the messages and no further: part of the stack, a poll taller than the room left
+      // over the keyboard pushed the message box under it.)
+      .overlay(alignment: .top) {
         VStack(spacing: 0) {
           statusPill
           if !chat.isReplay {
-            PollBanner(community: chat.community)
-            PredictionBanner(community: chat.community)
+            PollBanner(community: chat.community, writing: focused || pickerOpen)
+            PredictionBanner(community: chat.community, writing: focused || pickerOpen)
           }
         }
         .animation(.easeInOut(duration: 0.25), value: chat.community.poll?.id)
         .animation(.easeInOut(duration: 0.25), value: chat.community.prediction?.id)
+        .animation(.easeInOut(duration: 0.2), value: focused || pickerOpen)
+        // (Rows and buttons of set heights over a chat that has its own text size: past this the
+        // words filled them edge to edge. The same for the message box's row below.)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
       }
+      .clipped()
       Divider().overlay(Color.white.opacity(0.08))
       if !suggestions.isEmpty {
         suggestionStrip
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
       VStack(spacing: 0) {
-        inputBar
+        inputBar.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         if pickerOpen {
           VStack(spacing: 0) {
             // Emotes, or Twitch's GIF keyboard (signed in, in a channel).
