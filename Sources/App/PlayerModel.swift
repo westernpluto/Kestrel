@@ -123,7 +123,8 @@ final class PlayerModel: ObservableObject {
   }
   private var rewindPipObservation: NSKeyValueObservation?
   private var rewindVariants: [HLSVariant] = []
-  private var rewindQuality = 0
+  /// The rendition picked for the broadcast's VOD (nil: Auto).
+  private var rewindQuality: Int?
   private var rewindPendingSeek: Double?
   private var rewindItemObservation: NSKeyValueObservation?
   private var rewindEndSince: Date?
@@ -425,7 +426,8 @@ final class PlayerModel: ObservableObject {
       var named = Set<String>()
       // One per name (the same size in two codecs: the first, the better one).
       qualities = vodVariants.enumerated().filter { named.insert($0.element.label).inserted }.map { Quality(id: $0.offset, label: $0.element.label) }
-      selectedQuality = 0
+        + [Quality(id: nil, label: "Auto")]
+      selectedQuality = nil
       // VODs start at the beginning (a VOD that's still recording would otherwise start at its
       // end), or where you left off.
       let length = Double(video.lengthSeconds)
@@ -438,8 +440,9 @@ final class PlayerModel: ObservableObject {
         }
       }
       position = start
-      // Play the best rendition's playlist directly, so the player can't switch to a lower one.
-      play(StreamProxy.shared.mediaURL(for: source, index: 0), startAt: start)
+      // (Low Data Mode: never above 480p, see `play`.)
+      vodAdapts = NetworkWatch.shared.constrained
+      play(url(of: source, quality: nil, adapts: vodAdapts), startAt: start)
       phase = .playing
       loadStoryboard(videoID: video.id, known: nil, duration: length > 0 ? length : nil)
       // Where its category changed (Twitch's chapters), for the seek bar and the chapters menu.
@@ -451,6 +454,44 @@ final class PlayerModel: ObservableObject {
     } catch {
       phase = .failed(error.localizedDescription)
     }
+  }
+
+  /// On Auto a VOD plays at the best quality, held there, until the connection can't carry it; from
+  /// then on (this) Apple's player has all of them to go between. It was always held at the best: on a
+  /// weak signal it never got going, with nothing lower to go to. Given all of them from the start,
+  /// Apple's player began at 480p on any connection, and stayed there for minutes.
+  private var vodAdapts = false
+  private var rewindAdapts = false
+  /// Since when the VOD has been waiting for video.
+  private var waitingSince: Date?
+  /// Waiting this long means the connection can't carry it (a seek takes a second or so).
+  private static let tooLong: TimeInterval = 4
+
+  /// A VOD's playlist at the quality picked, or on Auto.
+  private func url(of source: VODPlaylists, quality: Int?, adapts: Bool) -> URL? {
+    if quality == nil, adapts { return StreamProxy.shared.masterURL(for: source, quality: nil) }
+    return StreamProxy.shared.mediaURL(for: source, index: quality ?? 0)
+  }
+
+  /// Whether a VOD on Auto has waited too long for video (see `vodAdapts`).
+  private func waitedTooLong(_ player: AVPlayer, _ item: AVPlayerItem) -> Bool {
+    guard !isPaused, item.status == .unknown || player.timeControlStatus == .waitingToPlayAtSpecifiedRate else {
+      waitingSince = nil
+      return false
+    }
+    let since = waitingSince ?? Date()
+    waitingSince = since
+    guard Date().timeIntervalSince(since) > Self.tooLong else { return false }
+    waitingSince = nil
+    ActivityLog.shared.add("The connection isn't keeping up with this video's best quality; letting it go lower")
+    return true
+  }
+
+  /// Auto says what it's playing now, as with live streams ("Auto · 720p60").
+  private func nameAuto(_ item: AVPlayerItem, of variants: [HLSVariant]) -> String {
+    let height = Int(item.presentationSize.height)
+    guard height > 0, let playing = variants.first(where: { !$0.isAudioOnly && abs($0.height - height) < 20 }) else { return "Auto" }
+    return "Auto · \(playing.label)"
   }
 
   /// "Start over" after resuming.
@@ -499,6 +540,7 @@ final class PlayerModel: ObservableObject {
     }
     let item = AVPlayerItem(url: url)
     item.audioTimePitchAlgorithm = .spectral
+    if !isLive, selectedQuality == nil, NetworkWatch.shared.constrained { item.preferredMaximumResolution = Self.resolution(forHeight: 480) }
     if tileMaxHeight != nil { item.preferredMaximumResolution = Self.resolution(forHeight: tileMaxHeight) }
     pendingStart = seconds
     itemObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -554,7 +596,7 @@ final class PlayerModel: ObservableObject {
   private func handleItemFailure(_ message: String) {
     guard !stopped, engine == .standard else { return }
     // A 1440p HEVC/AV1 rendition the decoder rejected: ask Twitch again without that codec.
-    if let variant = currentVariant, variant.codecFamily != "avc", let fallback = DeviceCodecs.fallback(after: codecs) {
+    if let variant = currentVariant ?? (isLive ? nil : vodVariants.first), variant.codecFamily != "avc", let fallback = DeviceCodecs.fallback(after: codecs) {
       ActivityLog.shared.add("\(variant.label) didn't play (\(message)); retrying with \(fallback)")
       codecs = fallback
       restartPlayback()
@@ -581,7 +623,9 @@ final class PlayerModel: ObservableObject {
 
   /// The quality menu: the live stream's, or the VOD's while rewinding.
   var menuQualities: [Quality] {
-    if isRewinding { return rewindVariants.enumerated().map { Quality(id: $0.offset, label: $0.element.label) } }
+    if isRewinding {
+      return rewindVariants.enumerated().map { Quality(id: $0.offset, label: $0.element.label) } + [Quality(id: nil, label: rewindAutoLabel)]
+    }
     if forceDirect {
       // Playing straight from Twitch for a better quality: the ones the ad-free server also has
       // say so, and picking one goes back to it.
@@ -671,8 +715,9 @@ final class PlayerModel: ObservableObject {
 
   func selectQuality(_ quality: Quality) {
     if isRewinding {
-      guard let index = quality.id, index != rewindQuality, index < rewindVariants.count else { return }
-      rewindQuality = index
+      guard quality.id != rewindQuality, quality.id.map({ $0 < rewindVariants.count }) ?? true else { return }
+      rewindQuality = quality.id
+      rewindAdapts = false
       startRewindItem(at: rewindPosition)
       return
     }
@@ -697,9 +742,10 @@ final class PlayerModel: ObservableObject {
     if let session {
       selectedQuality = quality.id
       play(StreamProxy.shared.masterURL(for: session, quality: quality.id))
-    } else if let index = quality.id, index < vodVariants.count, let vodSource {
+    } else if quality.id.map({ $0 < vodVariants.count }) ?? true, let vodSource {
       selectedQuality = quality.id
-      play(StreamProxy.shared.mediaURL(for: vodSource, index: index), startAt: player.currentTime().seconds)
+      vodAdapts = NetworkWatch.shared.constrained
+      play(url(of: vodSource, quality: quality.id, adapts: vodAdapts), startAt: player.currentTime().seconds)
     }
   }
 
@@ -1082,6 +1128,14 @@ final class PlayerModel: ObservableObject {
       let current = player.currentTime().seconds
       // Held at the target while a seek is under way (the player still reports the old spot).
       if current.isFinite, pendingStart == nil, !seeking { position = current }
+      if selectedQuality == nil, !vodAdapts, !seeking, let vodSource, waitedTooLong(player, item) {
+        vodAdapts = true
+        play(url(of: vodSource, quality: nil, adapts: true), startAt: pendingStart ?? position)
+      }
+      if let last = qualities.last, last.id == nil {
+        let label = nameAuto(item, of: vodVariants)
+        if last.label != label { qualities[qualities.count - 1] = Quality(id: nil, label: label) }
+      }
       if let vodSource {
         let parts = vodSource.mutedParts
         if parts != mutedParts { mutedParts = parts }
@@ -1094,7 +1148,7 @@ final class PlayerModel: ObservableObject {
       {
         lastExtended = now
         ActivityLog.shared.add("The VOD is still recording: loading what's been recorded since")
-        play(StreamProxy.shared.mediaURL(for: vodSource, index: selectedQuality ?? 0), startAt: position)
+        play(url(of: vodSource, quality: selectedQuality, adapts: vodAdapts), startAt: position)
       }
       watchForStall(player, position: position, pending: pendingStart != nil || seeking)
       if case .video(let video) = target, player.timeControlStatus == .playing, position > 0 {
@@ -1186,7 +1240,7 @@ final class PlayerModel: ObservableObject {
       let source = VODPlaylists(variants: rewindVariants, http: URLSessionHTTPClient(timeout: 10), unmute: AppSettings.shared.unmuteVODs)
       _ = try? StreamProxy.shared.register(source)
       rewindSource = source
-      Task.detached { await source.prefetch(0) }
+      Task.detached { await source.prefetch(0) }  // (The best: what it begins with.)
       broadcastElapsed = max(0, Date().timeIntervalSince(archive.startedAt))
       rewind = archive
       ActivityLog.shared.add("Rewind available: the VOD of this broadcast is being recorded")
@@ -1247,9 +1301,7 @@ final class PlayerModel: ObservableObject {
     // (The local server checked meanwhile, started again if iOS took it away: see
     // `reviveLocalServer`.)
     Task.detached { _ = await Self.reviveLocalServer() }
-    guard rewindQuality < rewindVariants.count, let rewindSource,
-      let url = StreamProxy.shared.mediaURL(for: rewindSource, index: rewindQuality)
-    else { return }
+    guard !rewindVariants.isEmpty, let rewindSource, let url = url(of: rewindSource, quality: rewindQuality, adapts: rewindAdapts) else { return }
     let item = AVPlayerItem(url: url)
     item.audioTimePitchAlgorithm = .spectral
     rewindItemObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
@@ -1291,9 +1343,7 @@ final class PlayerModel: ObservableObject {
   }
 
   private func startRewindItem(at seconds: Double) {
-    guard rewindQuality < rewindVariants.count, let rewindSource,
-      let url = StreamProxy.shared.mediaURL(for: rewindSource, index: rewindQuality)
-    else { return }
+    guard !rewindVariants.isEmpty, let rewindSource, let url = url(of: rewindSource, quality: rewindQuality, adapts: rewindAdapts) else { return }
     rewindPendingSeek = seconds
     rewindEndSince = nil
     let item = AVPlayerItem(url: url)
@@ -1422,7 +1472,19 @@ final class PlayerModel: ObservableObject {
     player.pause()
   }
 
+  /// The broadcast's VOD on Auto, and what it's playing.
+  @Published private var rewindAutoLabel = "Auto"
+
   private func tickRewind() {
+    if let item = rewindPlayer.currentItem {
+      if rewindQuality == nil, !rewindAdapts, !rewindSeeking, waitedTooLong(rewindPlayer, item) {
+        rewindAdapts = true
+        startRewindItem(at: rewindPendingSeek ?? rewindPosition)
+        return
+      }
+      let label = nameAuto(item, of: rewindVariants)
+      if label != rewindAutoLabel { rewindAutoLabel = label }
+    }
     let current = rewindPlayer.currentTime().seconds
     // Held at the target while seeking (the player reports the old spot, or 0, until it lands).
     if current.isFinite, rewindPendingSeek == nil, !rewindSeeking { rewindPosition = current }
@@ -1461,7 +1523,7 @@ final class PlayerModel: ObservableObject {
     watchForStall(rewindPlayer, position: current, pending: rewindPendingSeek != nil || rewindSeeking)
     if AppSettings.shared.showVideoStats, let item = rewindPlayer.currentItem {
       var lines = [StatLine(label: "Player", value: "Apple (AVPlayer), rewinding the VOD")]
-      if rewindQuality < rewindVariants.count { lines.append(StatLine(label: "Quality", value: rewindVariants[rewindQuality].label)) }
+      lines.append(StatLine(label: "Quality", value: rewindQuality.flatMap { $0 < rewindVariants.count ? rewindVariants[$0].label : nil } ?? rewindAutoLabel))
       let size = item.presentationSize
       if size.width > 0 { lines.append(StatLine(label: "Resolution", value: "\(Int(size.width))×\(Int(size.height))")) }
       if let event = item.accessLog()?.events.last {
@@ -1486,7 +1548,8 @@ final class PlayerModel: ObservableObject {
       stall = (position, Date())
       return
     }
-    guard Date().timeIntervalSince(current.since) > 7 else { return }
+    // (Longer once it's been let go lower: then it's the connection, not a broken part of the video.)
+    guard Date().timeIntervalSince(current.since) > (vodAdapts || rewindAdapts ? 14 : 7) else { return }
     stall = nil
     let target = position + 8
     ActivityLog.shared.add("Playback stuck at \(Format.duration(Int(position))); skipping ahead a few seconds")

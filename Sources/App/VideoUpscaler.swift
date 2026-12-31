@@ -282,20 +282,24 @@ final class UpscaleRenderer: NSObject, MTKViewDelegate {
   }
 
   private func render(_ original: CVPixelBuffer, in view: MTKView) {
-    guard let frame = readable(original) else {
-      show(false, status: "this player's frames can't be read (\(Self.fourCC(CVPixelBufferGetPixelFormatType(original))))")
-      return
-    }
-    let width = CVPixelBufferGetWidth(frame)
-    let height = CVPixelBufferGetHeight(frame)
+    let width = CVPixelBufferGetWidth(original)
+    let height = CVPixelBufferGetHeight(original)
     let drawable = view.drawableSize
     guard width > 0, height > 0, drawable.width > 0, drawable.height > 0 else { return }
     let target = Self.targetRect(video: CGSize(width: width, height: height), in: drawable, fill: fill)
     // Only when it's shown bigger than it is: smaller, the system's own picture (scaled down far
     // better than a plain stretch here, which shimmered) shows as it is.
     let enlarge = target.width > CGFloat(width) * 1.1
+    // (Looked at now and then for as long as it isn't needed, not sixty times a second; and before the
+    // frame's turned into one Metal can read, which copied every frame for nothing.)
+    let looks = enlarge ? 60 : 4
+    if view.preferredFramesPerSecond != looks { view.preferredFramesPerSecond = looks }
     guard enlarge else {
       show(false, status: "not needed (\(width)×\(height) is already sharp at this size)")
+      return
+    }
+    guard let frame = readable(original) else {
+      show(false, status: "this player's frames can't be read (\(Self.fourCC(CVPixelBufferGetPixelFormatType(original))))")
       return
     }
     let outputWidth = min(Int(target.width.rounded()), 8192)

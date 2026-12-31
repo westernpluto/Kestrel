@@ -36,7 +36,7 @@ struct ChannelView: View {
   let channel: Channel
   @StateObject private var model: ChannelModel
   @EnvironmentObject private var favorites: FavoritesStore
-  @EnvironmentObject private var app: AppModel
+  @State private var pastHeader = false
 
   init(channel: Channel) {
     self.channel = channel
@@ -47,35 +47,11 @@ struct ChannelView: View {
 
   var body: some View {
     FeedList(refresh: { [model] in await model.load() }) {
-      ChannelTop(channel: current, page: model.page)
-      if model.page != nil, model.page?.stream == nil {
-        HStack(spacing: 8) {
-          Image(systemName: "moon.zzz").foregroundColor(.secondary)
-          Text(model.page?.lastBroadcast.map { "Offline · last live \(Format.relative($0))" } ?? "Offline")
-            .foregroundColor(.secondary)
-            .lineLimit(1)
-          Spacer(minLength: 8)
-          // Their chat while they're offline; the stream's offered once they go live.
-          Button {
-            app.openChat(current)
-          } label: {
-            Label("Chat", systemImage: "bubble.left.and.bubble.right.fill")
-              .font(.subheadline.weight(.semibold))
-              .padding(.horizontal, 12)
-              .padding(.vertical, 6)
-              .background(Color.accentTeal.opacity(0.16), in: Capsule())
-              .foregroundColor(.accentTeal)
-          }
-          .buttonStyle(PressableStyle(scale: 0.95))
-        }
-        .font(.subheadline)
-        .feedRow()
-      }
+      ChannelTop(channel: current, page: model.page, pastHeader: $pastHeader)
       if let error = model.error { ErrorBanner(message: error) { Task { await model.load() } }.feedRow() }
       VideoRows(paginator: model.videos)
     }
-    .navigationTitle(current.name)
-    .navigationBarTitleDisplayMode(.inline)
+    .scrolledTitle(current.name, shown: pastHeader)
     .task { if model.page == nil { await model.load() } }
     // Back on the page after a while: whether they're live may have changed.
     .onAppear {
@@ -85,60 +61,74 @@ struct ChannelView: View {
 
 }
 
-/// The top of a channel's page: who they are, their stream if they're live, and what they say about
-/// themselves. One above the other on a phone; on a wide screen the stream sits beside the rest (it
-/// filled iPhone Duo's inner screen from side to side, with everything else pushed out of sight).
+/// The top of a channel's page: who they are and what they say about themselves, what you can do
+/// here, and their stream if they're live. One above the other on a phone; on a wide screen the
+/// stream sits beside the rest (it filled iPhone Duo's inner screen from side to side, with everything
+/// else pushed out of sight).
 private struct ChannelTop: View {
   let channel: Channel
   let page: ChannelPage?
+  @Binding var pastHeader: Bool
+  @EnvironmentObject private var app: AppModel
   @Environment(\.feedWidth) private var width
   @Environment(\.feedFoldGap) private var foldGap
+  @State private var wholeAbout = false
 
   var body: some View {
     if width >= 600, let stream = page?.stream {
       // Two halves, so iPhone Duo's fold runs between them.
       HStack(alignment: .top, spacing: max(20, foldGap)) {
         StreamCard(stream: stream).frame(maxWidth: .infinity)
-        VStack(alignment: .leading, spacing: 14) {
-          header
-          about(lines: 8)
-        }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        about.frame(maxWidth: .infinity, alignment: .topLeading)
       }
       .feedRow(top: 12, bottom: 12)
+      .onAppear { pastHeader = false }
+      .onDisappear { pastHeader = true }
     } else {
-      header.feedRow(top: 12, bottom: 8)
-      if let stream = page?.stream {
-        VStack(alignment: .leading, spacing: 6) {
-          Text("Live now").font(.headline)
-          StreamCard(stream: stream)
-        }
-        .feedRow(top: 6, bottom: 10)
-      }
-      if !(page?.description ?? "").isEmpty { about(lines: nil).feedRow() }
+      about.feedRow(top: 4, bottom: 10)
+        .onAppear { pastHeader = false }
+        .onDisappear { pastHeader = true }
+      if let stream = page?.stream { StreamCard(stream: stream).feedRow(top: 6, bottom: 10) }
     }
   }
 
-  private var header: some View {
-    HStack(spacing: 14) {
-      Avatar(url: channel.profileImageURL, size: 64)
-      VStack(alignment: .leading, spacing: 3) {
-        Text(channel.name).font(.title3.weight(.bold)).lineLimit(1).minimumScaleFactor(0.6)
-        if let followers = page?.followers {
-          Text("\(Format.viewers(followers)) followers").font(.subheadline).foregroundColor(.secondary)
+  private var about: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack(spacing: 14) {
+        Avatar(url: channel.profileImageURL, size: 72)
+          .overlay(Circle().stroke(page?.stream == nil ? Color.clear : Color.liveRed, lineWidth: 2.5).padding(-4))
+        VStack(alignment: .leading, spacing: 3) {
+          Text(channel.name).font(.title2.weight(.bold)).lineLimit(1).minimumScaleFactor(0.6)
+          if let facts { Text(facts).font(.subheadline).foregroundColor(.secondary).lineLimit(2) }
         }
       }
-      Spacer()
-      AutoRecordButton(channel: channel)
-      FollowButton(channel: channel, font: .title2, tint: .primary)
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isHeader)
+      if let description = page?.description, !description.isEmpty {
+        Text(description).font(.subheadline).foregroundColor(.white.opacity(0.75))
+          .lineLimit(wholeAbout ? nil : 3)
+          .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { wholeAbout.toggle() } }
+      }
+      HStack(spacing: 8) {
+        FollowButton(channel: channel, pill: true)
+        if page != nil, page?.stream == nil {
+          // Their chat while they're offline; the stream's offered once they go live.
+          Button { app.openChat(channel) } label: { PillLabel(title: "Chat", systemImage: "bubble.left.fill") }
+            .buttonStyle(PressableStyle(scale: 0.95))
+        }
+        AutoRecordButton(channel: channel, pill: true)
+      }
+      // (Three buttons side by side: past this the last one ran off the screen.)
+      .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
   }
 
-  @ViewBuilder
-  private func about(lines: Int?) -> some View {
-    if let description = page?.description, !description.isEmpty {
-      Text(description).font(.footnote).foregroundColor(.secondary).lineLimit(lines)
-    }
+  private var facts: String? {
+    let followers = page?.followers.map { "\(Format.viewers($0)) followers" }
+    let offline = page != nil && page?.stream == nil
+    let last = offline ? page?.lastBroadcast.map { "last live \(Format.relative($0))" } ?? "offline" : nil
+    let all = [followers, last].compactMap { $0 }
+    return all.isEmpty ? nil : all.joined(separator: " · ")
   }
 }
 

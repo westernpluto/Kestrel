@@ -60,27 +60,35 @@ struct SettingsView: View {
       } header: {
         Text("Live streams")
       } footer: {
-        Text("Lowest is about a second behind live. Smooth keeps a little over two seconds in hand, for shaky connections.")
+        Text("Lowest is about a second behind live. Smooth is about two, for shaky connections.")
       }
 
       Section {
-        Toggle("Background audio", isOn: $settings.backgroundAudio)
-        Toggle("Play and pause in Picture in Picture", isOn: $settings.pipControls)
-        Toggle("Every multi-view stream in Picture in Picture", isOn: $settings.multiviewPiPAll).disabled(!settings.pipControls)
         Toggle("Sharpen the picture", isOn: $settings.enhancePicture)
+        Toggle("Even out loud and quiet", isOn: $settings.audioCompressor)
       } header: {
-        Text("Watching")
+        Text("Picture and sound")
       } footer: {
-        Text("Without play and pause, the stream comes back from Picture in Picture with no moment of black. Sharpening cleans up low qualities shown big, for a little more battery.")
+        Text("Sharpening cleans up low qualities shown big, for a little more battery.")
       }
 
       Section {
-        Toggle("Unmute past broadcasts", isOn: $settings.unmuteVODs)
+        Toggle("Keep playing in the background", isOn: $settings.backgroundAudio)
+        Toggle("Buttons in Picture in Picture", isOn: $settings.pipControls)
+        Toggle("All of multi-view in Picture in Picture", isOn: $settings.multiviewPiPAll).disabled(!settings.pipControls)
+      } header: {
+        Text("When you leave the app")
+      } footer: {
+        Text("With the phone locked, only the sound comes in, which saves data. Without its buttons, a stream comes back from Picture in Picture with no moment of black.")
+      }
+
+      Section {
+        Toggle("Play muted parts when possible", isOn: $settings.unmuteVODs)
         Toggle("Skip parts without sound", isOn: $settings.skipMutedParts)
       } header: {
-        Text("Videos")
+        Text("Past broadcasts")
       } footer: {
-        Text("Twitch mutes copyrighted music but keeps the original sound for a day or two: that plays wherever it's still there. The parts that stay muted can be skipped.")
+        Text("Twitch mutes copyrighted music but keeps the original sound for a day or two.")
       }
 
       Section {

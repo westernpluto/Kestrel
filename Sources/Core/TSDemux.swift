@@ -664,6 +664,11 @@ struct StreamTimeline {
   /// How far off a segment's start may be and still count as following on (60 ms: under four
   /// frames at 60 fps).
   static let seamTolerance: Int64 = 5400
+  /// No picture came for a while, only sound: the next one's checked against the sound instead of the
+  /// last picture, minutes back (that moved the whole stream by those minutes). Sound and picture can
+  /// begin a few hundred ms apart, so it's given more room.
+  private var pictureRested = false
+  static let restedTolerance: Int64 = 63_000
   /// A live segment that starts up to this much before what's been had says the same again (12 s).
   static let againWithin: Int64 = 12 * 90_000
 
@@ -682,6 +687,10 @@ struct StreamTimeline {
       return .follows
     }
     let mapped = firstPTS + offset
+    if isVideo, pictureRested {
+      pictureRested = false
+      if abs(mapped - last) <= Self.restedTolerance { return .follows }
+    }
     // A segment that doesn't carry on where the last one ended (by more than a few frames, either
     // way) is joined on seamlessly, marked or not. Twitch's main stream and the ad-free copy
     // swapped in for an ad are encoded separately, and their times can be a tenth of a second
@@ -704,6 +713,13 @@ struct StreamTimeline {
     }
     offset = expected - firstPTS
     return .joined(off)
+  }
+
+  /// Only sound has been coming in, and the picture's about to come back (see `pictureRested`).
+  mutating func restedPicture() {
+    pictureRested = true
+    lastVideo = nil
+    previousVideo = nil
   }
 
   /// Where `pts` is on the timeline, without noting it.
@@ -894,6 +910,18 @@ struct LiveSegmentPlanner {
   mutating func leaveOut(sequence: Int, uri: String, now: Date = Date()) {
     nextSequence = sequence
     if spoilt == nil { spoilt = (sequence, uri, now) }
+  }
+
+  /// Those from `sequence` on are to be asked for again (at another quality).
+  mutating func goBack(to sequence: Int) {
+    if let next = nextSequence, sequence < next { nextSequence = sequence }
+  }
+
+  /// The segment numbered `sequence`, as this playlist has it.
+  static func segment(_ sequence: Int, in text: String) -> Planned? {
+    var all = LiveSegmentPlanner(startBack: 0)
+    all.nextSequence = sequence
+    return all.plan(text).first { $0.sequence == sequence }
   }
 
   /// The segments to fetch from this playlist, in order. `dry`: there's nothing left to play after an

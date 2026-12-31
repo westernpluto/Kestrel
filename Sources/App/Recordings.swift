@@ -438,6 +438,8 @@ struct RecordingGroup: Identifiable, Equatable {
 struct AutoRecordButton: View {
   let channel: Channel
   var font: Font = .title2
+  /// With its word on it (a channel's page), not the symbol alone.
+  var pill = false
   @ObservedObject private var auto = AutoRecorder.shared
 
   static let heights = AutoRecordMenu.heights
@@ -445,7 +447,7 @@ struct AutoRecordButton: View {
   var body: some View {
     // (The menu from plain values, drawn again only when this channel's rule changes: the
     // recorder publishes each time it checks, every 45 s, and an open menu's text flashed.)
-    AutoRecordMenu(channel: channel, rule: auto.rule(for: channel.login), font: font).equatable()
+    AutoRecordMenu(channel: channel, rule: auto.rule(for: channel.login), font: font, pill: pill).equatable()
   }
 }
 
@@ -453,6 +455,7 @@ struct AutoRecordMenu: View, Equatable {
   let channel: Channel
   let rule: AutoRecordRule?
   var font: Font
+  var pill = false
 
   static let heights = [1080, 720, 480, 360]
   static func == (a: Self, b: Self) -> Bool { a.channel.id == b.channel.id && a.rule == b.rule && a.font == b.font }
@@ -476,11 +479,17 @@ struct AutoRecordMenu: View, Equatable {
         }
       }
     } label: {
-      Image(systemName: rule == nil ? "record.circle" : "record.circle.fill")
-        .font(font)
-        .foregroundColor(rule == nil ? .primary : .liveRed)
-        .frame(minWidth: 36, minHeight: 36)
-        .contentShape(Rectangle())
+      if pill {
+        PillLabel(
+          title: rule == nil ? "Auto-record" : "Auto-recording", systemImage: rule == nil ? "record.circle" : "record.circle.fill",
+          tint: rule == nil ? .white : .liveRed)
+      } else {
+        Image(systemName: rule == nil ? "record.circle" : "record.circle.fill")
+          .font(font)
+          .foregroundColor(rule == nil ? .primary : .liveRed)
+          .frame(minWidth: 36, minHeight: 36)
+          .contentShape(Rectangle())
+      }
     }
     .accessibilityLabel(rule == nil ? "Record when live" : "Recording when live")
   }
@@ -496,49 +505,12 @@ struct RecordingsView: View {
 
   var body: some View {
     List {
+      // (What's been recorded first: it was under the settings and a page of explanation.)
       Section {
-        if auto.rules.isEmpty {
-          Text("Tap \(Image(systemName: "record.circle")) on a channel's page to record it whenever it goes live.")
-            .font(.subheadline).foregroundColor(.secondary)
-        }
-        ForEach(auto.rules) { rule in
-          HStack(spacing: 12) {
-            Avatar(url: rule.profileImageURL, size: 36)
-            VStack(alignment: .leading, spacing: 2) {
-              Text(rule.name).font(.headline)
-              Text(store.isRecording(rule.login) ? "Live: recording now" : "Whenever they go live · \(rule.qualityLabel)")
-                .font(.caption).foregroundColor(store.isRecording(rule.login) ? .liveRed : .secondary)
-            }
-          }
-          .swipeActions(edge: .trailing) {
-            // (Red said outright: the app's own colour took over the system's.)
-            Button(role: .destructive) {
-              auto.unschedule(rule.login)
-            } label: {
-              Label("Remove", systemImage: "trash")
-            }
-            .tint(.red)
-          }
-        }
-        Toggle("Run in the background", isOn: $auto.runInBackground)
-        Toggle("Record on mobile data", isOn: $auto.onMobileData)
-      } header: {
-        Text("Record when live")
-      } footer: {
-        Text(
-          "Kestrel checks these channels about every minute, records as soon as one goes live, and lets you know.\n\nRun in the background keeps that going while the \(UIDevice.current.model) is locked, by playing silence alongside your other audio. It uses some battery. If you swipe Kestrel away or restart the \(UIDevice.current.model), open it again to carry on recording.\n\nWith Record on mobile data off, recording waits for Wi-Fi."
-        )
-      }
-
-      Section {
-        Picker("Keep live recordings", selection: $store.keepDays) {
-          ForEach(RecordingStore.keepChoices, id: \.self) { days in
-            Text(days == 0 ? "Until deleted" : "\(days) days").tag(days)
-          }
-        }
         if store.recordings.isEmpty {
-          Text("Nothing saved yet. Tap \(Image(systemName: "record.circle")) while watching a live stream to record it, or \(Image(systemName: "arrow.down.circle")) on a video to save it.")
-            .font(.subheadline).foregroundColor(.secondary)
+          EmptyState(
+            systemImage: "film.stack", title: "Nothing saved yet",
+            message: "Tap \(Image(systemName: "record.circle")) while watching a stream to record it, or \(Image(systemName: "arrow.down.circle")) on a past broadcast to save it.")
         }
         ForEach(store.groups) { group in
           let info = group.combined
@@ -550,6 +522,7 @@ struct RecordingsView: View {
           }
           .buttonStyle(.plain)
           .swipeActions(edge: .trailing) {
+            // (Red said outright: the app's own colour took over the system's.)
             Button(role: .destructive) {
               group.pieces.forEach(store.delete)
             } label: {
@@ -566,15 +539,50 @@ struct RecordingsView: View {
             }
           }
         }
-      } header: {
-        Text("Recordings and downloads")
       } footer: {
         if !store.recordings.isEmpty {
-          Text(
-            "\(Self.size(store.totalBytes)) on this \(UIDevice.current.model). Tap one to watch from the start (or where you left off), even while it's still recording. Swipe left to stop or delete."
-              + (store.keepDays > 0 ? " Live recordings are deleted \(store.keepDays) days after they end; downloaded videos stay." : "")
-          )
+          Text("\(Self.size(store.totalBytes)) on this \(UIDevice.current.model). Swipe one left to delete it.")
         }
+      }
+
+      Section {
+        ForEach(auto.rules) { rule in
+          HStack(spacing: 12) {
+            Avatar(url: rule.profileImageURL, size: 36)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(rule.name).font(.headline)
+              Text(store.isRecording(rule.login) ? "Live: recording now" : "Whenever they go live · \(rule.qualityLabel)")
+                .font(.caption).foregroundColor(store.isRecording(rule.login) ? .liveRed : .secondary)
+            }
+          }
+          .swipeActions(edge: .trailing) {
+            Button(role: .destructive) {
+              auto.unschedule(rule.login)
+            } label: {
+              Label("Remove", systemImage: "trash")
+            }
+            .tint(.red)
+          }
+        }
+        Toggle("Keep going in the background", isOn: $auto.runInBackground)
+        Toggle("Use mobile data", isOn: $auto.onMobileData)
+      } header: {
+        Text("Auto-record")
+      } footer: {
+        Text(
+          (auto.rules.isEmpty ? "Turn it on from a channel's page, and Kestrel records them whenever they go live. " : "")
+            + "In the background it plays silence so iOS lets it run, which uses some battery. Swiping Kestrel away stops it."
+        )
+      }
+
+      Section {
+        Picker("Delete live recordings", selection: $store.keepDays) {
+          ForEach(RecordingStore.keepChoices, id: \.self) { days in
+            Text(days == 0 ? "Never" : "After \(days) days").tag(days)
+          }
+        }
+      } footer: {
+        if store.keepDays > 0 { Text("Past broadcasts you've saved stay.") }
       }
       MiniPlayerSpacer()
     }

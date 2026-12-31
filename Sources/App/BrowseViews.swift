@@ -82,9 +82,11 @@ struct CategoryRows: View {
   @ObservedObject var paginator: Paginator<Category>
   @EnvironmentObject private var app: AppModel
   @Environment(\.feedWidth) private var width
+  @Environment(\.dynamicTypeSize) private var typeSize
 
   private var columns: Int {
-    width >= 600 ? FeedGrid.columns(width, tile: 140) : 3
+    // (Two at the largest text sizes: in three, a name was a few letters.)
+    width >= 600 ? FeedGrid.columns(width, tile: 140) : typeSize.isAccessibilitySize ? 2 : 3
   }
 
   var body: some View {
@@ -136,26 +138,30 @@ struct CategoryView: View {
   }
 
   @ObservedObject private var filter = StreamFilter.shared
+  @State private var pastHeader = false
 
   var body: some View {
     FeedList(refresh: { [streams] in await streams.refresh() }) {
-      HStack(alignment: .top, spacing: 14) {
+      HStack(spacing: 14) {
         RemoteImage(url: TwitchAPI.image(category.boxArtURL, width: 285, height: 380))
           .frame(width: 72, height: 96)
-          .clipShape(RoundedRectangle(cornerRadius: 6))
+          .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         VStack(alignment: .leading, spacing: 4) {
-          Text(category.name).font(.title3.weight(.bold))
+          Text(category.name).font(.title2.weight(.bold)).lineLimit(3)
           if category.viewers > 0 {
             Text("\(Format.viewers(category.viewers)) watching").font(.subheadline).foregroundColor(.secondary)
           }
         }
-        Spacer()
+        Spacer(minLength: 0)
       }
-      .feedRow(top: 8, bottom: 10)
+      .accessibilityElement(children: .combine)
+      .accessibilityAddTraits(.isHeader)
+      .feedRow(top: 4, bottom: 12)
+      .onAppear { pastHeader = false }
+      .onDisappear { pastHeader = true }
       StreamRows(paginator: streams, showCategory: false)
     }
-    .navigationTitle(category.name)
-    .navigationBarTitleDisplayMode(.inline)
+    .scrolledTitle(category.name, shown: pastHeader)
     .toolbar {
       ToolbarItem(placement: .navigationBarTrailing) { StreamFilterMenu(filter: filter, inCategory: true) }
     }
@@ -239,8 +245,8 @@ final class SearchModel: ObservableObject {
   /// Live streams whose title, tags or category match.
   @Published private(set) var streams: [LiveStream] = []
   @Published private(set) var categories: [Category] = []
-  /// The most watched streams right now (shown before anything's typed).
-  @Published private(set) var top: [LiveStream] = []
+  /// The biggest categories right now (shown before anything's typed).
+  @Published private(set) var top: [Category] = []
   private var topLoadedAt = Date.distantPast
   @Published private(set) var isLoading = false
   @Published private(set) var error: String?
@@ -303,22 +309,20 @@ final class SearchModel: ObservableObject {
   /// Couldn't fetch what's on (shown with a retry instead of a spinner that never ends).
   @Published private(set) var topError: String?
 
-  /// What's on before anything's typed: the first page straight away (the index for searching
-  /// titles and tags fills in behind it).
+  /// Somewhere to go before anything's typed (the index for searching titles and tags fills in
+  /// behind it).
   func loadTop(force: Bool = false) async {
     // (Each time the tab came up: fetched again only once a minute old.)
     if !force, !top.isEmpty, Date().timeIntervalSince(topLoadedAt) < 60 { return }
     topLoadedAt = Date()
-    var first: Page<LiveStream>?
     do {
-      let page = try await TwitchAPI.shared.topStreams(first: 30)
-      first = page
+      let page = try await TwitchAPI.shared.topCategories(after: nil, first: 24)
       top = page.items
-      topError = page.items.isEmpty ? "Nothing live came back from Twitch." : nil
+      topError = page.items.isEmpty ? "Nothing came back from Twitch." : nil
     } catch {
       if top.isEmpty { topError = error.localizedDescription }
     }
-    Task { [first] in _ = await LiveIndex.shared.load(force: force, firstPage: first) }
+    Task { _ = await LiveIndex.shared.load(force: force) }
   }
 
   /// Back on the search after a while: fetch the results again (live or not, viewers).
@@ -361,13 +365,21 @@ final class SearchModel: ObservableObject {
   }
 }
 
-/// Search: streamers you've looked up before and what's most watched right now until you type;
-/// then channels by name, live streams by title, tag or category, and categories.
+/// Search: streamers you've looked up before and the biggest categories until you type (it was the
+/// same live streams as Browse, over again); then channels by name, live streams by title, tag or category, and categories.
 struct SearchView: View {
   @StateObject private var model = SearchModel()
   @EnvironmentObject private var app: AppModel
   /// Removing streamers from Recent: each picture shows a ✕, and a tap takes it off.
   @State private var editingRecent = false
+  @State private var width: CGFloat = 0
+  @Environment(\.dynamicTypeSize) private var typeSize
+
+  /// (An even number on a wide screen, so iPhone Duo's fold falls between them.)
+  private var categoryColumns: [GridItem] {
+    let count = width >= 600 ? FeedGrid.columns(width, tile: 124) : typeSize.isAccessibilitySize ? 2 : 3
+    return Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: count)
+  }
 
   var body: some View {
     List {
@@ -375,9 +387,22 @@ struct SearchView: View {
         if !model.recent.isEmpty { recentRow }
         if !model.top.isEmpty {
           Section {
-            ForEach(model.top) { stream in liveRow(stream) }
+            LazyVGrid(columns: categoryColumns, spacing: 16) {
+              ForEach(model.top) { category in
+                Button {
+                  Keyboard.dismiss()
+                  app.push(.category(category))
+                } label: {
+                  CategoryTile(category: category)
+                }
+                .buttonStyle(PressableStyle(scale: 0.96))
+              }
+            }
+            // (Clear of the section's round corners: they cut into the first tiles'.)
+            .listRowInsets(EdgeInsets(top: 10, leading: 3, bottom: 10, trailing: 3))
+            .listRowBackground(Color.clear)
           } header: {
-            Text("Live now")
+            Text("Popular categories")
           }
         } else if let error = model.topError {
           ErrorBanner(message: error) { Task { await model.loadTop(force: true) } }
@@ -391,6 +416,11 @@ struct SearchView: View {
     }
     .listStyle(.insetGrouped)
     .environment(\.defaultMinListRowHeight, 1)
+    .background(
+      GeometryReader { proxy in
+        Color.clear.onAppear { width = proxy.size.width }.onChange(of: proxy.size.width) { width = $0 }
+      }
+    )
     // Scrolling puts the search keyboard away (a tap on a result opens it straight away).
     .scrollDismissesKeyboard(.immediately)
     .refreshable { [model] in await detachedRefresh { await model.refresh() } }
@@ -769,14 +799,16 @@ struct FollowingView: View {
       if let error = store.error {
         ErrorBanner(message: error) { Task { await store.refresh() } }.feedRow()
       }
-      if store.loaded, store.live.isEmpty, store.offline.isEmpty, store.error == nil {
-        EmptyState(
-          systemImage: "heart", title: "Nobody here yet",
-          message: account.session == nil
-            ? "Sign in to see who you follow on Twitch, or tap the heart under a stream."
-            : "Channels you follow on Twitch show up here.")
-          .padding(.top, 40)
-          .feedRow()
+      if store.loaded, store.live.isEmpty, store.error == nil {
+        // (Something to watch either way: this was an empty page, the first thing anyone saw.)
+        Text(
+          store.offline.isEmpty
+            ? "The channels you follow go here. Tap \(Image(systemName: "heart")) on a channel or under a stream to add one."
+            : "None of your channels is live right now."
+        )
+        .font(.subheadline).foregroundColor(.secondary)
+        .feedRow(top: 8, bottom: 4)
+        PopularRows(limit: store.offline.isEmpty ? 20 : 4)
       }
       if !store.live.isEmpty {
         HStack {
@@ -863,6 +895,26 @@ struct FollowingView: View {
       .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 12))
     }
     .buttonStyle(.plain)
+  }
+}
+
+/// The most watched streams, on Following while none of your channels is live.
+private struct PopularRows: View {
+  let limit: Int
+  @StateObject private var streams = Paginator<LiveStream> { try await TwitchAPI.shared.topStreams(after: $0) }
+
+  var body: some View {
+    Text("Popular right now").font(.title3.weight(.bold)).accessibilityAddTraits(.isHeader)
+      .feedRow(top: 14, bottom: 4)
+      .task { if streams.items.isEmpty { await streams.refresh() } }
+    AdaptiveFeed(items: Array(streams.items.prefix(limit))) { StreamTile(stream: $0) }
+    if streams.items.isEmpty {
+      if let error = streams.error {
+        ErrorBanner(message: error) { Task { await streams.refresh() } }.feedRow()
+      } else {
+        ProgressView().frame(maxWidth: .infinity).padding(30).feedRow()
+      }
+    }
   }
 }
 

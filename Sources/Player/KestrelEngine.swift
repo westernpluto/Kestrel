@@ -372,6 +372,18 @@ final class KestrelEngine: NSObject {
   /// (what's in hand, the start, the live edge), and the picture showing stays as it was.
   private(set) var audioOnly = false
 
+  /// Out of sight, only the sound is coming in (see `restPicture`).
+  private(set) var pictureResting = false
+  /// The rendition the picture goes back to.
+  private var restedRendition = 0
+  /// The rendition that's playing, or that the picture goes back to.
+  var pictureRendition: Int { pictureResting ? restedRendition : rendition }
+  /// Coming back: the segment that's playing (sound only), wanted with its picture.
+  private var pictureWanted: Int?
+  private var pictureLoad: SegmentLoad?
+  /// When it came back in sight, until the picture's there (said in the log).
+  private var wokenAt: Date?
+
   // How the video arrives (for the stats, and to tell bursts from hiccups).
   private var lastArrival: Date?
   private var arrivalGaps: [(at: Date, gap: Double)] = []
@@ -484,6 +496,7 @@ final class KestrelEngine: NSObject {
     ticker = nil
     for load in loads { load.task?.cancel() }
     loads = []
+    dropPictureLoad()
     setSpeed(0)
     if keepPicture {
       displayLayer.flush()
@@ -520,6 +533,11 @@ final class KestrelEngine: NSObject {
   /// Starts over at the live edge (after a pause, a long dropout, a failure).
   func restart() {
     stop(keepPicture: true)
+    // (A start needs the picture: it's rested again after.)
+    if pictureResting {
+      pictureResting = false
+      rendition = restedRendition
+    }
     // (Whole segments: one more back, to have a segment's worth on top of the margin.)
     planner = LiveSegmentPlanner(startBack: wholeSegments ? 1 : 0)
     aheadHistory = []
@@ -569,6 +587,10 @@ final class KestrelEngine: NSObject {
   /// put the margin back to the least, and the switch back up then stalled.)
   func setRendition(_ index: Int, byHand: Bool = true, forSize: Bool = false) {
     if byHand { autoQuality = false }
+    if pictureResting {
+      restedRendition = index
+      return
+    }
     guard index != rendition else { return }
     // (Best first: further along the list is lower.)
     let lowered = (renditions.firstIndex(of: index) ?? 0) > (renditions.firstIndex(of: rendition) ?? 0)
@@ -684,6 +706,56 @@ final class KestrelEngine: NSObject {
       applyFit()
     }
     restart()
+  }
+
+  /// Out of sight (the phone locked, the app away with no window): from the next segment on, only the
+  /// sound comes in, from the audio-only rendition (`audio`). All of the video was still fetched, about
+  /// 3 GB an hour, for nobody. Every rendition carries the same sound at the same times, so it plays
+  /// straight on.
+  func restPicture(on audio: Int) {
+    guard running, clockRunning, !settling, stalledSince == nil, !audioOnly, !pictureResting, !inAdBreak else { return }
+    pictureResting = true
+    restedRendition = rendition
+    rendition = audio
+    catchUp.quiet(for: 10)
+    ActivityLog.shared.add("Kestrel player: out of sight, so only the sound comes in")
+  }
+
+  /// Back in sight: the picture again. The segments not begun yet are asked for again with it, and the
+  /// one playing (sound only) is fetched once more for its picture: waiting for the next one left the
+  /// screen without one for up to two segments.
+  func wakePicture() {
+    guard pictureResting else { return }
+    pictureResting = false
+    rendition = restedRendition
+    guard running else { return }
+    wokenAt = Date()
+    catchUp.quiet(for: 10)
+    waitingForKeyframe = true
+    group = []
+    timeline.restedPicture()
+    pictureWanted = loads.first { $0.soundOnly && $0.received > 0 }?.planned.sequence
+    if let index = loads.firstIndex(where: { $0.soundOnly && $0.received == 0 }) {
+      planner.goBack(to: loads[index].planned.sequence)
+      for load in loads[index...] { load.task?.cancel() }
+      loads.removeSubrange(index...)
+    }
+    news?.tell()
+  }
+
+  private func dropPictureLoad() {
+    pictureLoad?.task?.cancel()
+    pictureLoad = nil
+    pictureWanted = nil
+  }
+
+  /// The picture of the segment playing, as it comes in: what's past is decoded out of sight.
+  private func handPicture() {
+    guard let load = pictureLoad else { return }
+    for frame in load.takeFrames() {
+      guard clockRunning, case .video(let video) = frame else { continue }
+      hand(frame, from: load, hidden: timeline.place(video.pts) < now - frameLength)
+    }
   }
 
   func setAuto() {
@@ -851,7 +923,10 @@ final class KestrelEngine: NSObject {
     while running, !Task.isCancelled {
       let seen = news?.count ?? 0
       let asked = Date()
+      let resting = pictureResting
       let fetched = await playlist(rendition)
+      // (Asked for before the picture was rested, or woken: it's the wrong one's now.)
+      if resting != pictureResting { continue }
       if fetched != nil {
         playlistTimes.append((Date(), Date().timeIntervalSince(asked)))
         playlistTimes.removeAll { Date().timeIntervalSince($0.at) > 60 }
@@ -880,6 +955,16 @@ final class KestrelEngine: NSObject {
         let planned = planner.plan(text, dry: dry)
         for segment in planned { begin(segment) }
         if !planned.isEmpty { noteNewSegments() }
+        if let wanted = pictureWanted {
+          pictureWanted = nil
+          if loads.contains(where: { $0.soundOnly && $0.planned.sequence == wanted }), let found = LiveSegmentPlanner.segment(wanted, in: text) {
+            let load = SegmentLoad(planned: found)
+            load.rendition = rendition
+            load.timed = true
+            pictureLoad = load
+            request(load)
+          }
+        }
       }
       // (Sooner while there's an ad about, and at once when a copy without it has come in.)
       let wait = Date().timeIntervalSince(adNear) < 0.5 ? 0.3 : nextPollDelay()
@@ -891,8 +976,9 @@ final class KestrelEngine: NSObject {
     guard URL(string: planned.uri) != nil else { return }
     let load = SegmentLoad(planned: planned)
     load.rendition = rendition
+    load.soundOnly = pictureResting
     // (A recording of this channel can take it instead of downloading it again.)
-    if planned.mapURI == nil, let channelKey, SegmentShare.shared.wants(channelKey) { load.shareBytes = Data() }
+    if planned.mapURI == nil, !load.soundOnly, let channelKey, SegmentShare.shared.wants(channelKey) { load.shareBytes = Data() }
     loads.append(load)
     request(load)
   }
@@ -932,7 +1018,7 @@ final class KestrelEngine: NSObject {
       front.task?.cancel()
       front.task = nil
       // (Its end never came: the frame part-way in is left out, as at any cut.)
-      front.frames += front.demuxer?.flush(dropPartialVideo: true) ?? []
+      front.add(front.demuxer?.flush(dropPartialVideo: true) ?? [])
       front.failed = true
       front.finished = true
       ActivityLog.shared.add("Kestrel player: segment \(front.planned.sequence) still stuck; going on without the rest of it")
@@ -1027,11 +1113,7 @@ final class KestrelEngine: NSObject {
     lookForAds()
     if !clockRunning { skipToLiveSegment() }
     while let first = loads.first {
-      if !first.frames.isEmpty {
-        let frames = first.frames
-        first.frames = []
-        for frame in frames { enqueue(frame, from: first) }
-      }
+      for frame in first.takeFrames() { enqueue(frame, from: first) }
       if !first.finished, first.repeats != nil, !first.planned.live, let start = first.demuxer?.transportStart?.video,
         timeline.hadAll(from: start, seconds: first.planned.duration)
       {
@@ -1053,11 +1135,9 @@ final class KestrelEngine: NSObject {
         // Even joining up, the last frame can still be on its way (its start in, the rest not:
         // -12909 after a handover with everything else in order); kept only if its last packet
         // says it's the frame's end.
-        first.frames += first.demuxer?.flush(dropPartialVideo: true) ?? []
+        first.add(first.demuxer?.flush(dropPartialVideo: true) ?? [])
         if !joined { loads[1].followsCut = true }
-        let frames = first.frames
-        first.frames = []
-        for frame in frames { enqueue(frame, from: first) }
+        for frame in first.takeFrames() { enqueue(frame, from: first) }
         first.handedOver = true
         first.finished = true
         first.task?.cancel()
@@ -1172,6 +1252,11 @@ final class KestrelEngine: NSObject {
     if !load.timed {
       load.timed = true
       load.startPTS = frame.pts
+      // (It has its own picture, from its keyframe on: what's left of the one before isn't needed.)
+      if !load.soundOnly, pictureLoad != nil {
+        if pictureLoad?.finished != true { waitingForKeyframe = true }
+        dropPictureLoad()
+      }
       let isVideo: Bool
       if case .video = frame { isVideo = true } else { isVideo = false }
       let seamsBefore = timeline.unmarkedSeams
@@ -1261,7 +1346,7 @@ final class KestrelEngine: NSObject {
       let time = timeline.map(audio.pts, isVideo: false)
       let length = Int64(1024 * 90_000 / max(audio.config.sampleRate, 8000))
       if newestAudio.map({ time + length > $0 }) ?? true { newestAudio = time + length }
-      if audioOnly {
+      if audioOnly || load.soundOnly {
         // The sound is all there is: it marks what's in hand and when it was broadcast.
         if !load.dated, let date = broadcastDate(of: audio.pts, in: load) {
           load.dated = true
@@ -1727,6 +1812,10 @@ final class KestrelEngine: NSObject {
       displayLayer.enqueue(sample)
     }
     framesShown += 1
+    if let from = wokenAt, time >= now - frameLength {
+      wokenAt = nil
+      ActivityLog.shared.add(String(format: "Kestrel player: back in sight; the picture was there %.1f s later", Date().timeIntervalSince(from)))
+    }
   }
 
   /// The description of the decoded pictures (see `decoded`).
@@ -2056,7 +2145,7 @@ final class KestrelEngine: NSObject {
   /// before it runs dry. (Only stalls stepped it down before, two of them: on a train that was
   /// stall after stall first.)
   private func checkPace(ahead: Double) {
-    guard !audioOnly, let newest = newestPlayable, speed > 0 else { return }
+    guard !audioOnly, !pictureResting, let newest = newestPlayable, speed > 0 else { return }
     let at = Date()
     // Just after the video switched to or from an ad-free copy (or during an ad break, when Twitch
     // sends whole segments): the gap at the switch isn't the connection's. Judged across it, a
@@ -2253,7 +2342,7 @@ final class KestrelEngine: NSObject {
     // not while slowed down to rebuild the margin or catching up, not while coming in slowly
     // (see LiveCatchUp.readyForBetterQuality). Otherwise it waits.
     // (Never past the cap: at it, there's nothing better to try.)
-    if autoQuality, fit.step > (capPosition ?? 0), !settling, slowSince == nil, catchUp.readyForBetterQuality, fit.tick(), fit.step < renditions.count {
+    if autoQuality, !pictureResting, fit.step > (capPosition ?? 0), !settling, slowSince == nil, catchUp.readyForBetterQuality, fit.tick(), fit.step < renditions.count {
       applyFit()
       ActivityLog.shared.add("Kestrel player: trying the better quality again")
     }
@@ -2575,7 +2664,7 @@ extension KestrelEngine {
   /// MP4 once its init segment is in (bytes before that wait).
   fileprivate func feed(_ load: SegmentLoad, _ data: Data) {
     if load.demuxer != nil {
-      load.frames += load.demuxer!.feed(data)
+      load.add(load.demuxer!.feed(data))
       return
     }
     load.raw.append(data)
@@ -2599,7 +2688,7 @@ extension KestrelEngine {
     }
     let pending = load.raw
     load.raw = Data()
-    load.frames += load.demuxer!.feed(pending)
+    load.add(load.demuxer!.feed(pending))
   }
 
   private func fetchInit(_ uri: String) {
@@ -2624,7 +2713,7 @@ extension KestrelEngine {
         }
         self.feed(load, Data())
         if load.downloaded {
-          load.frames += load.demuxer?.flush() ?? []
+          load.add(load.demuxer?.flush() ?? [])
           load.finished = true
         }
       }
@@ -2664,20 +2753,14 @@ final class SegmentLoad {
   /// Its first sound has been handed over (see `enqueueAudio(afterOwnCut:)`).
   var soundJoined = false
   /// Unpacked, not yet handed to the renderers.
-  var frames: [DemuxedFrame] = [] {
-    didSet {
-      guard frames.count > oldValue.count else { return }
-      for frame in frames[oldValue.count...] {
-        guard case .audio(let audio) = frame else { continue }
-        let end = audio.pts + Int64(1024 * 90_000 / max(audio.config.sampleRate, 8000))
-        if firstAudio == nil { firstAudio = audio.pts }
-        if audioEnd.map({ end > $0 }) ?? true { audioEnd = end }
-      }
-    }
+  private(set) var frames: [DemuxedFrame] = []
+
+  func add(_ more: [DemuxedFrame]) { frames += more }
+
+  func takeFrames() -> [DemuxedFrame] {
+    defer { frames = [] }
+    return frames
   }
-  /// The first sound's time and where the sound in so far ends (the stream's own times).
-  var firstAudio: Int64?
-  var audioEnd: Int64?
   var received = 0
   var finished = false
   var failed = false
@@ -2690,6 +2773,8 @@ final class SegmentLoad {
 
   /// The rendition it's of (a variant's index).
   var rendition = 0
+  /// It's the audio-only rendition's (see `KestrelEngine.restPicture`).
+  var soundOnly = false
   /// Its whole bytes, kept while a recording of the channel could use them (see SegmentShare).
   var shareBytes: Data?
 
@@ -2702,6 +2787,13 @@ extension KestrelEngine: URLSessionDataDelegate {
   // (The session's delegate queue is the main queue.)
   nonisolated func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
     MainActor.assumeIsolated {
+      if let load = pictureLoad, load.task === dataTask {
+        guard (dataTask.response as? HTTPURLResponse)?.statusCode ?? 0 < 300 else { return }
+        load.received += data.count
+        feed(load, data)
+        handPicture()
+        return
+      }
       guard let load = loads.first(where: { $0.task === dataTask }), !load.handedOver else { return }
       // (An error's page isn't video.)
       if let code = (dataTask.response as? HTTPURLResponse)?.statusCode, code >= 300 { return }
@@ -2738,6 +2830,12 @@ extension KestrelEngine: URLSessionDataDelegate {
 
   nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
     MainActor.assumeIsolated {
+      if let load = pictureLoad, load.task === task {
+        if error == nil { load.add(load.demuxer?.flush() ?? []) }
+        handPicture()
+        load.finished = true
+        return
+      }
       guard let load = loads.first(where: { $0.task === task }), !load.handedOver else { return }
       var status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
       // The rest of one asked for again (206), or nothing was left of it (416: it was all in).
@@ -2752,7 +2850,7 @@ extension KestrelEngine: URLSessionDataDelegate {
         load.downloaded = true
         return
       } else {
-        load.frames += load.demuxer?.flush() ?? []
+        load.add(load.demuxer?.flush() ?? [])
         // A recording of this channel at this quality takes it from here (see SegmentShare).
         if let bytes = load.shareBytes, bytes.first == 0x47, let date = load.planned.programDate, let channelKey,
           let height = renditionHeights[load.rendition]

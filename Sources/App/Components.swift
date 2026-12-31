@@ -428,6 +428,7 @@ struct StreamRow: View {
             .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 3))
             .padding(5)
           }
+          .overlay(alignment: .bottomTrailing) { UptimeBadge(since: stream.startedAt).padding(5) }
           .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
           .overlay(alignment: .topTrailing) { MultiviewQuickAdd(channel: stream.channel, compact: true).padding(4) }
 
@@ -439,15 +440,7 @@ struct StreamRow: View {
           Text(stream.title.isEmpty ? stream.channel.name : stream.title)
             .font(.footnote).foregroundColor(.secondary).lineLimit(2)
             .multilineTextAlignment(.leading)
-          if showCategory, let category = stream.category {
-            Text(category.name).font(.footnote).foregroundColor(.accentTeal).lineLimit(1)
-          }
-          if !stream.tags.isEmpty {
-            ChipRow(spacing: 4) {
-              ForEach(stream.tags, id: \.self) { TagChip(text: $0) }
-            }
-            .padding(.top, 2)
-          }
+          StreamSubline(stream: stream, showCategory: showCategory)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
       }
@@ -512,6 +505,109 @@ struct MultiviewMenuButton: View {
   }
 }
 
+/// How long a stream's been live, in the corner of its picture.
+struct UptimeBadge: View {
+  let since: Date?
+
+  var body: some View {
+    if let uptime = Format.uptime(since: since) {
+      Text(uptime).font(.caption2.monospacedDigit().weight(.medium)).foregroundColor(.white)
+        .padding(.horizontal, 5).padding(.vertical, 2)
+        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 4))
+        .accessibilityLabel("for \(uptime)")
+    }
+  }
+}
+
+/// What's on, under a stream's title, and its language when it isn't one of yours. (Every tag used to
+/// be here, as chips: "English" on nearly every stream, "DropsEnabled", and rows of all heights. They're
+/// under the video, and Search finds streams by them.)
+struct StreamSubline: View {
+  let stream: LiveStream
+  var showCategory = true
+
+  var body: some View {
+    let category = showCategory ? stream.category?.name : nil
+    let language = StreamLanguage.foreign(in: stream.tags)
+    if category != nil || language != nil {
+      HStack(spacing: 5) {
+        if let category { Text(category).foregroundColor(.accentTeal) }
+        if let language {
+          Text(category == nil ? language : "· \(language)").foregroundColor(.secondary).layoutPriority(1)
+            .accessibilityLabel("in \(language)")
+        }
+      }
+      .font(.footnote)
+      .lineLimit(1)
+    }
+  }
+}
+
+/// Which of a stream's tags is its language: Twitch tags each stream with it, in that language
+/// ("Deutsch", "日本語").
+@MainActor
+enum StreamLanguage {
+  private static let own: Set<String> = Set(
+    (Locale.preferredLanguages + ["en"]).compactMap { Locale(identifier: $0).language.languageCode?.identifier }.map(name))
+  private static let all = Set(StreamFilter.languageCodes.map { name($0.lowercased().components(separatedBy: "_")[0]) })
+
+  private static func name(_ code: String) -> String { (Locale(identifier: code).localizedString(forLanguageCode: code) ?? code).lowercased() }
+
+  /// The language, unless it's one the phone's set to (or English).
+  static func foreign(in tags: [String]) -> String? {
+    guard let tag = tags.first(where: { all.contains($0.lowercased()) }), !own.contains(tag.lowercased()) else { return nil }
+    return tag
+  }
+}
+
+/// The title in the bar at the top, only once the page's own heading (its name, big, beside its
+/// picture) has scrolled away: both at once said the same thing twice.
+struct ScrolledTitle: ViewModifier {
+  let title: String
+  let shown: Bool
+
+  func body(content: Content) -> some View {
+    content
+      .navigationTitle(title)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .principal) {
+          Text(title).font(.headline).lineLimit(1)
+            .opacity(shown ? 1 : 0)
+            .animation(.easeInOut(duration: 0.2), value: shown)
+            .accessibilityHidden(!shown)
+        }
+      }
+  }
+}
+
+extension View {
+  func scrolledTitle(_ title: String, shown: Bool) -> some View { modifier(ScrolledTitle(title: title, shown: shown)) }
+}
+
+/// A row of a page's main buttons: filled for the first thing to do, quiet for the rest.
+struct PillLabel: View {
+  let title: String
+  let systemImage: String
+  var filled = false
+  var tint: Color = .white
+
+  var body: some View {
+    // (Not a Label: in a list it sets its icon apart, in a column of its own.)
+    HStack(spacing: 6) {
+      Image(systemName: systemImage)
+      Text(title)
+    }
+    .font(.subheadline.weight(.semibold))
+    .lineLimit(1)
+    .padding(.horizontal, 14)
+    .frame(minHeight: 38)
+    .foregroundColor(filled ? .black : tint)
+    .background(filled ? Color.accentTeal : Color.white.opacity(0.1), in: Capsule())
+    .contentShape(Capsule())
+  }
+}
+
 struct TagChip: View {
   let text: String
 
@@ -524,32 +620,6 @@ struct TagChip: View {
       .padding(.vertical, 3)
       .background(Color(white: 0.17), in: Capsule())
       .foregroundColor(Color(white: 0.82))
-  }
-}
-
-/// One line of chips: as many as fit, the rest left out (never a chip cut in half).
-struct ChipRow: Layout {
-  var spacing: CGFloat = 4
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-    let natural = sizes.map(\.width).reduce(0, +) + spacing * CGFloat(max(0, sizes.count - 1))
-    return CGSize(width: min(proposal.width ?? natural, natural), height: sizes.map(\.height).max() ?? 0)
-  }
-
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-    var x = bounds.minX
-    var full = false
-    for subview in subviews {
-      let size = subview.sizeThatFits(.unspecified)
-      if !full, x + size.width <= bounds.maxX + 0.5 {
-        subview.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(size))
-        x += size.width + spacing
-      } else {
-        full = true
-        subview.place(at: CGPoint(x: bounds.minX - 10_000, y: bounds.minY), proposal: .zero)
-      }
-    }
   }
 }
 
@@ -571,12 +641,7 @@ struct StreamCard: View {
         RemoteImage(url: TwitchAPI.image(stream.previewImageURL, width: 640, height: 360))
           .aspectRatio(16 / 9, contentMode: .fit)
           .overlay(alignment: .topLeading) { LiveBadge(viewers: stream.viewers).padding(8) }
-          .overlay(alignment: .bottomTrailing) {
-            if let uptime = Format.uptime(since: stream.startedAt) {
-              Text(uptime).font(.caption2.monospacedDigit()).padding(.horizontal, 5).padding(.vertical, 2)
-                .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 4)).foregroundColor(.white).padding(8)
-            }
-          }
+          .overlay(alignment: .bottomTrailing) { UptimeBadge(since: stream.startedAt).padding(8) }
           .overlay {
             if !showChannel {
               Image(systemName: "play.fill").font(.system(size: 30, weight: .bold)).foregroundColor(.white)
@@ -597,14 +662,7 @@ struct StreamCard: View {
             .foregroundColor(showChannel ? .secondary : .primary)
             .lineLimit(2)
             .multilineTextAlignment(.leading)
-          if showCategory, let category = stream.category {
-            Text(category.name).font(.footnote).foregroundColor(.accentTeal).lineLimit(1)
-          }
-          if !stream.tags.isEmpty {
-            ChipRow(spacing: 4) {
-              ForEach(stream.tags, id: \.self) { TagChip(text: $0) }
-            }
-          }
+          StreamSubline(stream: stream, showCategory: showCategory)
         }
       }
       .contentShape(Rectangle())
@@ -725,7 +783,8 @@ struct ListEnd: View {
 struct EmptyState: View {
   let systemImage: String
   let title: String
-  let message: String
+  /// (Can have symbols in it: "Tap ⃝ …".)
+  let message: LocalizedStringKey
 
   var body: some View {
     VStack(spacing: 10) {
@@ -762,6 +821,8 @@ struct FollowButton: View {
   let channel: Channel
   var font: Font = .title3
   var tint: Color = .white
+  /// With its word on it (a channel's page), not the heart alone.
+  var pill = false
   @EnvironmentObject private var favorites: FavoritesStore
   @ObservedObject private var following = FollowingStore.shared
   @ObservedObject private var account = TwitchAccount.shared
@@ -780,15 +841,20 @@ struct FollowButton: View {
         Task { await following.setFollowed(channel, true) }
       }
     } label: {
-      Image(systemName: hearted ? "heart.fill" : "heart")
-        .font(font)
-        .foregroundColor(hearted ? .liveRed : tint)
-        .scaleEffect(hearted ? 1.1 : 1)
-        .animation(.spring(response: 0.3, dampingFraction: 0.6), value: hearted)
-        .frame(minWidth: 36, minHeight: 36)
-        .contentShape(Rectangle())
+      if pill {
+        PillLabel(title: hearted ? "Following" : "Follow", systemImage: hearted ? "heart.fill" : "heart", filled: !hearted, tint: .white)
+          .animation(.easeInOut(duration: 0.2), value: hearted)
+      } else {
+        Image(systemName: hearted ? "heart.fill" : "heart")
+          .font(font)
+          .foregroundColor(hearted ? .liveRed : tint)
+          .scaleEffect(hearted ? 1.1 : 1)
+          .animation(.spring(response: 0.3, dampingFraction: 0.6), value: hearted)
+          .frame(minWidth: 36, minHeight: 36)
+          .contentShape(Rectangle())
+      }
     }
-    .buttonStyle(PressableStyle(scale: 0.8))
+    .buttonStyle(PressableStyle(scale: pill ? 0.95 : 0.8))
     .accessibilityLabel(hearted ? "Unfollow" : "Follow")
     .confirmationDialog("Unfollow \(channel.name)?", isPresented: $confirming, titleVisibility: .visible) {
       Button("Unfollow", role: .destructive) {

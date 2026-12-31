@@ -2500,6 +2500,17 @@ func testMultiviewLayout() {
   check(MultiviewLayout.aroundFold(CGRect(x: 100, y: 0, width: 34, height: 924), in: CGSize(width: 1314, height: 924)) == nil, "too narrow")
   check(MultiviewLayout.aroundFold(.zero, in: CGSize(width: 1314, height: 924)) == nil, "no fold")
   // Sharpness: a small picture doesn't fetch 1080p.
+  let lead = MultiviewLayout.lead(width: 402)
+  check(lead.count == 3 && lead[0].width == 402 && lead[2].maxX == 402 && lead[1].minX == 0, "the first across, two below: \(lead)")
+  check(!lead[1].intersects(lead[2]) && !lead[0].intersects(lead[1]) && lead[1].height == lead[2].height, "none over another")
+  check(lead.allSatisfy { abs($0.width / $0.height - 16.0 / 9) < 0.03 }, "each 16:9")
+  let sizes = [CGSize(width: 402, height: lead[2].maxY), CGSize(width: 990, height: 924), CGSize(width: 594, height: 402), CGSize(width: 640, height: 924)]
+  for (size, leads) in zip(sizes, [true, true, true, false]) {
+    let placed = MultiviewLayout.pictures(count: 3, in: size)
+    check(placed.count == 3 && placed.allSatisfy { CGRect(origin: .zero, size: size).insetBy(dx: -0.5, dy: -0.5).contains($0) }, "inside \(size): \(placed)")
+    check((placed[0].width > placed[1].width * 1.5) == leads, "\(leads ? "led" : "equal") in \(size): \(placed)")
+  }
+  check(MultiviewLayout.pictures(count: 4, in: area.size) == four, "four stay equal")
   check(MultiviewLayout.heightCap(points: 110, scale: 3, heard: false) == 360, "small cap")
   check(MultiviewLayout.heightCap(points: 200, scale: 3, heard: true) == 720, "heard cap")
   check(MultiviewLayout.heightCap(points: 400, scale: 3, heard: true) == nil, "big: any")
@@ -3553,6 +3564,58 @@ func testFMP4Demux() {
   check(planned.map(\.mapURI) == ["https://cdn/init.mp4", "https://cdn/init.mp4"], "init segment carried: \(planned.map(\.mapURI))")
 }
 
+/// Out of sight, only the sound comes in; back in sight, the picture joins it where it belongs.
+func testRestedPicture() {
+  let step: Int64 = 1500, sound: Int64 = 1920
+  func timeline(rested: Bool) -> (StreamTimeline, Int64) {
+    var t = StreamTimeline()
+    t.beginSegment(firstPTS: 900_000, discontinuity: false, live: true)
+    for i in 0..<120 { _ = t.map(900_000 + Int64(i) * step, isVideo: true) }
+    for i in 0..<94 { _ = t.map(900_000 + Int64(i) * sound, isVideo: false) }
+    // Five minutes of sound alone.
+    var pts: Int64 = 900_000 + 94 * sound
+    for _ in 0..<150 {
+      check(t.beginSegment(firstPTS: pts, isVideo: false, discontinuity: false, live: true) == .follows, "sound alone follows on")
+      for _ in 0..<94 {
+        _ = t.map(pts, isVideo: false)
+        pts += sound
+      }
+    }
+    if rested { t.restedPicture() }
+    return (t, pts)
+  }
+  var (woken, end) = timeline(rested: true)
+  // The next segment's picture begins a little apart from its sound.
+  let start = end + 14_000
+  check(woken.beginSegment(firstPTS: start, isVideo: true, discontinuity: false, live: true) == .follows, "the picture joins the sound")
+  check(woken.map(start, isVideo: true) == start, "at its own time")
+  check(woken.beginSegment(firstPTS: start + step, isVideo: true, discontinuity: false, live: true) == .follows, "and goes on from there")
+  // The segment playing fetched again for its picture first: only part of it in, the next still follows.
+  (woken, end) = timeline(rested: true)
+  for i in 0..<40 { _ = woken.map(end - 180_000 + Int64(i) * step, isVideo: true) }
+  check(woken.beginSegment(firstPTS: end, isVideo: true, discontinuity: false, live: true) == .follows, "after part of the one playing")
+  check(woken.place(end) == end, "not moved")
+  // (Without being told: taken for a jump of five minutes.)
+  var (untold, last) = timeline(rested: false)
+  check(untold.beginSegment(firstPTS: last, isVideo: true, discontinuity: false, live: true) != .follows, "it has to be told")
+
+  // Which segments are asked for again, and the one playing.
+  let list = { (name: String) in
+    "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:2.000,\nhttps://cdn/\(name)10.ts\n#EXTINF:2.000,\nhttps://cdn/\(name)11.ts\n#EXT-X-TWITCH-PREFETCH:https://cdn/\(name)12.ts\n#EXT-X-TWITCH-PREFETCH:https://cdn/\(name)13.ts\n"
+  }
+  var planner = LiveSegmentPlanner(startBack: 0)
+  _ = planner.plan(list("audio"))
+  check(planner.plan(list("audio")).isEmpty, "nothing new")
+  planner.goBack(to: 13)
+  check(planner.plan(list("video")).map(\.uri) == ["https://cdn/video13.ts"], "the one not begun, with its picture")
+  planner.goBack(to: 20)
+  check(planner.plan(list("video")).isEmpty, "never skips ahead")
+  let playing = LiveSegmentPlanner.segment(12, in: list("video"))
+  check(playing?.uri == "https://cdn/video12.ts" && playing?.live == true, "the one playing: \(String(describing: playing))")
+  check(LiveSegmentPlanner.segment(11, in: list("video"))?.uri == "https://cdn/video11.ts", "a finished one")
+  check(LiveSegmentPlanner.segment(40, in: list("video")) == nil && LiveSegmentPlanner.segment(3, in: list("video")) == nil, "one that isn't listed")
+}
+
 /// Every test. Most of their time goes on waiting, so Tests/run.sh runs each as its own process,
 /// several at once: a second argument picks one by number, and "count" says how many there are.
 let tests: [() -> Void] = [
@@ -3640,6 +3703,7 @@ let tests: [() -> Void] = [
   { testChatReplay() },
   { testAPIParsing() },
   { testRefusedPages() },
+  { testRestedPicture() },
 ] + stressTests
 switch CommandLine.arguments.dropFirst(2).first {
 case "count":

@@ -26,6 +26,11 @@ final class KestrelController {
   private var userMuted = false
   private var volume: Float = 1
   private var networkToken: NSObjectProtocol?
+  private var awayTokens: [NSObjectProtocol] = []
+  /// Since when the app's been in the background.
+  private var awaySince: Date?
+  /// Paused as the app went away, with background audio switched off: plays again when it's back.
+  private var heldAway = false
 
   init(login: String, model: PlayerModel) {
     self.login = login.lowercased()
@@ -174,6 +179,7 @@ final class KestrelController {
         engine.onScreenView = { [weak self] view in self?.setUpCallPictureInPicture(on: view) }
       }
       if let cap = pendingMaxHeight { setMaxHeight(cap) }
+      watchForLeaving()
       model?.kestrelEngineReady()
       engine.start()
       ActivityLog.shared.add("Kestrel player: \(login) at \(found.indices.contains(engine.rendition) ? found[engine.rendition].label : found[start].label)")
@@ -255,8 +261,53 @@ final class KestrelController {
     withAnimation(.easeInOut(duration: 0.25)) { model.coveringAd = waiting }
   }
 
+  // MARK: Out of sight
+
+  /// How long out of sight before only the sound comes in: not for a glance at a message.
+  private static let restAfter: TimeInterval = 15
+
+  private func watchForLeaving() {
+    guard awayTokens.isEmpty else { return }
+    let center = NotificationCenter.default
+    awayTokens = [
+      center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.awaySince = Date() }
+      },
+      center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.cameBack() }
+      },
+    ]
+  }
+
+  /// (Twice a second, with `tick`.) In the background with no Picture in Picture window: with background
+  /// audio off, it stops; else, after a while, only the sound goes on coming in (all of the video did, with
+  /// the phone locked too).
+  private func checkUnseen() {
+    guard let since = awaySince, let engine, let model, !model.isPaused, pip?.isPictureInPictureActive != true else { return }
+    let away = Date().timeIntervalSince(since)
+    // (Picture in Picture opens by itself just after the app has gone.)
+    guard away > 1 else { return }
+    if !AppSettings.shared.backgroundAudio, !model.isTile {
+      heldAway = true
+      ActivityLog.shared.add("Kestrel player: background audio is off, so it stops while the app's away")
+      model.setPaused(true)
+    } else if away > Self.restAfter, let audioIndex, !engine.pictureResting {
+      engine.restPicture(on: audioIndex)
+    }
+  }
+
+  private func cameBack() {
+    awaySince = nil
+    engine?.wakePicture()
+    guard heldAway else { return }
+    heldAway = false
+    if model?.isPaused == true { model?.setPaused(false) }
+  }
+
   func stop() {
     stopped = true
+    awayTokens.forEach(NotificationCenter.default.removeObserver)
+    awayTokens = []
     if let networkToken { NotificationCenter.default.removeObserver(networkToken) }
     networkToken = nil
     endWatch?.cancel()
@@ -283,9 +334,10 @@ final class KestrelController {
     guard let model, let engine else { return }
     model.setLatency(engine.latency)
     showAd()
+    checkUnseen()
     // Auto says what it's playing now ("Auto · 720p60"), in the menu and on its button.
-    if engine.autoQuality, variants.indices.contains(engine.rendition), let last = model.qualities.last, last.id == nil {
-      let label = "Auto · \(variants[engine.rendition].label)"
+    if engine.autoQuality, variants.indices.contains(engine.pictureRendition), let last = model.qualities.last, last.id == nil {
+      let label = "Auto · \(variants[engine.pictureRendition].label)"
       if last.label != label {
         model.qualities[model.qualities.count - 1] = PlayerModel.Quality(id: nil, label: label)
       }

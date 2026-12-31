@@ -40,6 +40,32 @@ enum MultiviewLayout {
     return rects
   }
 
+  /// Three on an upright phone, chat under them: the first across the whole width, the other two side by
+  /// side below it. (One above the other, equal, they had wide black bars beside them, and took a third
+  /// more of the height, from chat.)
+  static func lead(width: CGFloat, spacing: CGFloat = 2) -> [CGRect] {
+    let half = ((width - spacing) / 2).rounded(.down)
+    let top = (width * 9 / 16).rounded(.down), below = (half * 9 / 16).rounded(.down)
+    return [
+      CGRect(x: 0, y: 0, width: width, height: top), CGRect(x: 0, y: top + spacing, width: half, height: below),
+      CGRect(x: width - half, y: top + spacing, width: half, height: below),
+    ]
+  }
+
+  /// Every picture of about the same standing: equal (`grid`), or three with the first across the top
+  /// (`lead`) where that shows clearly more of them. (On iPhone Duo's inner screen three equal ones went
+  /// in one narrow stack, with chat over half the screen.)
+  static func pictures(count: Int, in size: CGSize, spacing: CGFloat = 2) -> [CGRect] {
+    let equal = grid(count: count, in: size, spacing: spacing)
+    guard count == 3, size.width > 1, size.height > 1 else { return equal }
+    let width = min(size.width, (size.height - spacing) * 32 / 27).rounded(.down)
+    let led = lead(width: width, spacing: spacing)
+    func area(_ rects: [CGRect]) -> CGFloat { rects.reduce(0) { $0 + $1.width * $1.height } }
+    guard area(led) > area(equal) * 1.15, let last = led.last else { return equal }
+    let left = ((size.width - width) / 2).rounded(), top = max(0, ((size.height - last.maxY) / 2).rounded())
+    return led.map { $0.offsetBy(dx: left, dy: top) }
+  }
+
   /// One big picture (`main`) with the others in a strip beside it or under it (whichever leaves
   /// the big one bigger), all centred. Same order as given. More than four others go in two lanes.
   static func focus(count: Int, main: Int, in size: CGSize, spacing: CGFloat = 2) -> [CGRect] {

@@ -798,7 +798,7 @@ struct MultiviewScreen: View {
         // Width the pictures can't use (they're as tall as the window allows already) goes to
         // chat instead of black bars beside them.
         let probe = CGSize(width: gridWidth, height: gridHeight)
-        let rects = focus && count > 1 ? MultiviewLayout.focus(count: count, main: 0, in: probe) : MultiviewLayout.grid(count: count, in: probe)
+        let rects = focus && count > 1 ? MultiviewLayout.focus(count: count, main: 0, in: probe) : MultiviewLayout.pictures(count: count, in: probe)
         let used = (rects.map(\.maxX).max() ?? gridWidth) - (rects.map(\.minX).min() ?? 0)
         let spare = (gridWidth - used).rounded(.down)
         if spare > 8 {
@@ -819,6 +819,14 @@ struct MultiviewScreen: View {
     let probe = CGSize(width: size.width, height: limit)
     let rects =
       focus && count > 1 ? MultiviewLayout.focus(count: count, main: 0, in: probe) : MultiviewLayout.grid(count: count, in: probe)
+    if count == 3, !focus {
+      let height = MultiviewLayout.lead(width: size.width).last?.maxY ?? 0
+      if height <= limit {
+        return Areas(
+          grid: CGRect(x: 0, y: 0, width: size.width, height: height),
+          chat: CGRect(x: 0, y: height + 1, width: size.width, height: max(0, size.height - height - 1 + safeBottom)))
+      }
+    }
     let used = rects.isEmpty ? min(limit, (size.width * 9 / 16).rounded()) : (rects.map(\.maxY).max() ?? 0) - (rects.map(\.minY).min() ?? 0)
     let gridHeight = max(100, min(limit, used))
     return Areas(
@@ -869,7 +877,7 @@ struct MultiviewScreen: View {
       let main = model.tiles.firstIndex { $0.id == model.selectedID } ?? 0
       return MultiviewLayout.focus(count: count, main: main, in: size)
     }
-    return MultiviewLayout.grid(count: count, in: size)
+    return MultiviewLayout.pictures(count: count, in: size)
   }
 
   /// Two pictures change places. With one big picture, whichever lands in the big one's place

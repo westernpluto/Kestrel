@@ -615,7 +615,10 @@ struct PlayerControls: View {
       }
       if model.menuQualities.count > 1 {
         QualityMenu(
-          qualities: model.menuQualities, selected: model.menuSelectedQuality, select: { [model] in model.selectQuality($0) },
+          qualities: model.menuQualities, selected: model.menuSelectedQuality,
+          // (Only Kestrel's player can: Apple's plays past broadcasts.)
+          evensOut: model.kestrelEngine == nil || model.isRewinding ? nil : settings.audioCompressor,
+          select: { [model] in model.selectQuality($0) }, setEvensOut: { [settings] in settings.audioCompressor = $0 },
           opened: { [interacted] in interacted(12) }
         )
         .equatable()
@@ -658,16 +661,6 @@ struct PlayerControls: View {
             said: { show($0) }, opened: { [interacted] in interacted(12) })
         } else if case .video(let video) = model.target {
           SaveVideoButton(video: video, opened: { [interacted] in interacted(12) })
-        }
-        if model.kestrelEngine != nil {
-          // The audio compressor (Kestrel's player): loud moments down, quiet ones up.
-          button(
-            "waveform", label: settings.audioCompressor ? "Audio compressor on" : "Audio compressor off",
-            highlighted: settings.audioCompressor
-          ) {
-            settings.audioCompressor.toggle()
-            show(settings.audioCompressor ? "Audio compressor on" : "Audio compressor off")
-          }
         }
         if let chatMode {
           chatMenu(chatMode)
@@ -1287,14 +1280,17 @@ struct StreamInfoBar: View {
             if let category = model.stream?.category?.name {
               Text("· \(category)").font(.footnote).foregroundColor(.accentTeal).accessibilityLabel(category)
             }
-            if let started = model.startedAt {
-              HStack(spacing: 0) {
-                Text("· ")
-                UptimeText(since: started)
+            // (How many are watching: a clock ticking away here said less, and it's on the video.)
+            if let viewers = model.stream?.viewers {
+              HStack(spacing: 4) {
+                Circle().fill(Color.liveRed).frame(width: 6, height: 6)
+                Text(Format.viewers(viewers))
               }
+              .padding(.leading, 4)
               .accessibilityElement(children: .ignore)
-              .accessibilityLabel("live for \(Format.uptime(since: started) ?? "")")
+              .accessibilityLabel("\(Format.viewers(viewers)) watching")
               .font(.footnote.monospacedDigit()).foregroundColor(.secondary)
+              .layoutPriority(1)
             }
           }
         }
@@ -1619,10 +1615,14 @@ enum ChatMode: Hashable {
 struct QualityMenu: View, Equatable {
   var qualities: [PlayerModel.Quality]
   var selected: Int?
+  /// Loud moments brought down, quiet ones up (nil: not here). It had a button of its own on the
+  /// video, a waveform nobody could read, beside Record.
+  var evensOut: Bool?
   var select: (PlayerModel.Quality) -> Void
+  var setEvensOut: (Bool) -> Void = { _ in }
   var opened: () -> Void
 
-  static func == (a: Self, b: Self) -> Bool { a.qualities == b.qualities && a.selected == b.selected }
+  static func == (a: Self, b: Self) -> Bool { a.qualities == b.qualities && a.selected == b.selected && a.evensOut == b.evensOut }
 
   /// "Auto", "1080p60": as short as it says it all.
   private var label: String {
@@ -1636,7 +1636,13 @@ struct QualityMenu: View, Equatable {
       Picker("Quality", selection: Binding(get: { selected }, set: { id in
         if let quality = qualities.first(where: { $0.id == id }) { select(quality) }
       })) {
-        ForEach(qualities) { Text($0.label).tag($0.id) }
+        // (Auto first: it's what most want, and it was at the far end.)
+        ForEach(qualities.filter { $0.id == nil } + qualities.filter { $0.id != nil }) { Text($0.label).tag($0.id) }
+      }
+      if let evensOut {
+        Section("Sound") {
+          Toggle(isOn: Binding(get: { evensOut }, set: setEvensOut)) { Label("Even out loud and quiet", systemImage: "waveform") }
+        }
       }
     } label: {
       Text(label)
