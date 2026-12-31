@@ -261,9 +261,9 @@ struct PointsButton: View {
             Image(systemName: "shippingbox.fill").font(.system(size: 12, weight: .semibold)).foregroundColor(.purple)
           }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, Space.edge)
         .frame(height: 36)
-        .background(Color.white.opacity(0.08), in: Capsule())
+        .background(Color.field, in: Capsule())
         .foregroundColor(.white)
         }
       }
@@ -309,7 +309,7 @@ struct RewardsSheet: View {
                   Spacer()
                   claim
                 }
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: Space.edge) {
                   balance
                   claim
                 }
@@ -331,6 +331,7 @@ struct RewardsSheet: View {
         }
         dropsSection
       }
+      .settingsPage(sheet: true)
       .navigationTitle(community.channel.name)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -349,9 +350,9 @@ struct RewardsSheet: View {
       .overlay(alignment: .bottom) {
         if let notice = community.notice {
           Text(notice).font(.subheadline.weight(.semibold))
-            .padding(.horizontal, 14).padding(.vertical, 8)
+            .padding(.horizontal, Space.edge).padding(.vertical, Space.small)
             .background(.ultraThinMaterial, in: Capsule())
-            .padding(.bottom, 20)
+            .padding(.bottom, Space.edge)
             .transition(.opacity)
             .task {
               try? await Task.sleep(nanoseconds: 2_500_000_000)
@@ -403,12 +404,12 @@ struct RewardsSheet: View {
       text = ""
       asking = reward
     } label: {
-      HStack(spacing: 12) {
+      HStack(spacing: Space.edge) {
         RemoteImage(url: reward.imageURL.flatMap(URL.init(string:)), contentMode: .fit)
-          .frame(width: 36, height: 36)
-          .padding(6)
-          .background(Color(hex: reward.color) ?? .accentTeal.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
-        VStack(alignment: .leading, spacing: 2) {
+          .frame(width: 28, height: 28)
+          .padding(Space.small)
+          .background(Color(hex: reward.color) ?? .accentTeal.opacity(0.3), in: RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
+        VStack(alignment: .leading, spacing: Space.line) {
           Text(reward.title).font(.body.weight(.semibold)).foregroundColor(.primary)
           if !reward.prompt.isEmpty {
             Text(reward.prompt).font(.caption).foregroundColor(.secondary).lineLimit(2)
@@ -470,6 +471,17 @@ private struct BannerOpen {
   mutating func toggle(writing: Bool) { choice = (!self(writing: writing), writing) }
 }
 
+extension View {
+  /// What a poll or prediction over chat lies on.
+  fileprivate func bannerCard() -> some View {
+    padding(Space.edge)
+      .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Corner.card, style: .continuous))
+      .padding(.horizontal, Space.edge)
+      .padding(.top, Space.small)
+      .foregroundColor(.white)
+  }
+}
+
 /// What a banner over chat is about, how long is left, and its two buttons: on one line where that
 /// fits, else the words on lines of their own under the rest. (In a chat 200 points wide they were
 /// squeezed into "Do / we / g…".)
@@ -486,7 +498,10 @@ private struct BannerHeader<Left: View>: View {
     if expanded {
       ViewThatFits(in: .horizontal) {
         row { heading.lineLimit(1) }
-        VStack(alignment: .leading, spacing: 4) {
+        // (On two lines beside its symbol and buttons, with the room for it: under them, a longer question left
+        // them a line of their own.)
+        row { heading.lineLimit(2).fixedSize(horizontal: false, vertical: true).frame(minWidth: 150, idealWidth: 150, maxWidth: .infinity, alignment: .leading).layoutPriority(1) }
+        VStack(alignment: .leading, spacing: Space.tight) {
           row { EmptyView() }
           heading.lineLimit(3).fixedSize(horizontal: false, vertical: true)
         }
@@ -499,20 +514,21 @@ private struct BannerHeader<Left: View>: View {
   private var heading: Text { Text(title).font(.subheadline.weight(.semibold)) }
 
   private func row<Words: View>(@ViewBuilder _ words: () -> Words) -> some View {
-    HStack(spacing: 6) {
+    HStack(spacing: Space.small) {
       Image(systemName: systemImage).foregroundColor(tint)
       words()
-      Spacer(minLength: 4)
+      Spacer(minLength: 0)
       left.fixedSize()
       BannerButton(systemImage: expanded ? "chevron.up" : "chevron.down", label: expanded ? "Show less" : "Show more") {
         withAnimation(.easeInOut(duration: 0.2)) { toggle() }
       }
-      BannerButton(systemImage: "xmark", label: "Close", action: close)
+      // (Its ✕ in line with the choices' edge under it.)
+      BannerButton(systemImage: "xmark", label: "Close", action: close).padding(.trailing, -Space.small)
     }
   }
 }
 
-/// As many side by side as fit, never more than there are: two choices share the whole width.
+/// As many side by side as fit, never more than there are: every line shares out the whole width.
 /// (SwiftUI's own grid leaves the columns it has no use for empty.)
 struct FilledRows: Layout {
   var minWidth: CGFloat
@@ -525,10 +541,11 @@ struct FilledRows: Layout {
   private func place(_ subviews: Subviews, width: CGFloat, _ put: (Int, CGRect) -> Void) -> CGFloat {
     guard !subviews.isEmpty else { return 0 }
     let columns = columns(width, subviews.count)
-    let each = (width - spacing * CGFloat(columns - 1)) / CGFloat(columns)
     var y: CGFloat = 0
     for start in stride(from: 0, to: subviews.count, by: columns) {
       let row = start..<min(start + columns, subviews.count)
+      // (The last line's share it out too: a third choice had an empty box beside it.)
+      let each = (width - spacing * CGFloat(row.count - 1)) / CGFloat(row.count)
       let height = row.map { subviews[$0].sizeThatFits(ProposedViewSize(width: each, height: nil)).height }.max() ?? 0
       for index in row {
         put(index, CGRect(x: CGFloat(index - start) * (each + spacing), y: y, width: each, height: height))
@@ -557,7 +574,7 @@ private struct BannerChoices<Choices: View>: View {
   @ViewBuilder var choices: Choices
 
   var body: some View {
-    let grid = FilledRows(minWidth: minWidth, spacing: 6) { choices }
+    let grid = FilledRows(minWidth: minWidth, spacing: Space.small) { choices }
     ViewThatFits(in: .vertical) {
       grid
       ScrollView { grid }
@@ -598,11 +615,7 @@ struct PollBanner: View {
           }
         }
       }
-      .padding(10)
-      .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-      .padding(.horizontal, 8)
-      .padding(.top, 6)
-      .foregroundColor(.white)
+      .bannerCard()
       .transition(.move(edge: .top).combined(with: .opacity))
     }
   }
@@ -617,9 +630,9 @@ struct PollBanner: View {
     } label: {
       ZStack(alignment: .leading) {
         GeometryReader { proxy in
-          RoundedRectangle(cornerRadius: 8)
+          Rectangle()
             .fill(mine ? Color.accentTeal.opacity(0.45) : Color.white.opacity(0.14))
-            .frame(width: max(6, proxy.size.width * share))
+            .frame(width: proxy.size.width * share)
         }
         HStack {
           if mine { Image(systemName: "checkmark.circle.fill").font(.caption) }
@@ -627,11 +640,12 @@ struct PollBanner: View {
           Spacer()
           Text("\(Int((share * 100).rounded()))%").font(.caption.monospacedDigit())
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, Space.small)
       }
-      .frame(height: 38)
-      .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-      .contentShape(Rectangle().inset(by: -3))
+      .frame(height: 36)
+      .background(Color.field, in: RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
+      .clipShape(RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
+      .contentShape(Rectangle().inset(by: -4))
     }
     .buttonStyle(.plain)
     .disabled(!canVote)
@@ -676,11 +690,7 @@ struct PredictionBanner: View {
           }
         }
       }
-      .padding(10)
-      .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-      .padding(.horizontal, 8)
-      .padding(.top, 6)
-      .foregroundColor(.white)
+      .bannerCard()
       .transition(.move(edge: .top).combined(with: .opacity))
       // (Its own view, drawn again only when what it offers changes: the banner's refreshed
       // every 15 s, and an open choice's text flashed with it.)
@@ -712,7 +722,7 @@ struct PredictionBanner: View {
     return Button {
       choosing = PredictionAmountDialog.Offer(outcome: outcome, amounts: amounts, balance: balance)
     } label: {
-      VStack(alignment: .leading, spacing: 3) {
+      VStack(alignment: .leading, spacing: Space.line) {
         HStack(spacing: 4) {
           if prediction.myOutcome == outcome.id { Image(systemName: "checkmark.circle.fill").font(.caption2) }
           Text(outcome.title).font(.footnote.weight(.semibold)).lineLimit(1)
@@ -720,7 +730,7 @@ struct PredictionBanner: View {
         Text("\(Int((share * 100).rounded()))%  ·  " + (prediction.ratio(outcome).map { String(format: "1:%.2f", $0) } ?? "1:—"))
           .font(.caption2.monospacedDigit())
         // (Always one line, so the two stay the same height in a narrow chat.)
-        HStack(spacing: 3) {
+        HStack(spacing: Space.tight) {
           Text(Format.points(outcome.points) + " ·")
           Image(systemName: "person.fill").imageScale(.small)
           Text(Format.viewers(outcome.users))
@@ -982,8 +992,9 @@ struct DropsView: View {
       }
       Section { MiniPlayerSpacer() }
     }
-    .blackPage()
+    .settingsPage()
     .navigationTitle("Drops")
+    .navigationBarTitleDisplayMode(.inline)
     .refreshable { await watcher.refresh(claim: settings.autoClaimDrops) }
     .task { await watcher.refresh(claim: settings.autoClaimDrops) }
   }
@@ -1040,15 +1051,15 @@ struct CampaignRow: View {
   var body: some View {
     let picked = watcher.picked.contains(item.id)
     VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 10) {
+      HStack(spacing: Space.edge) {
         Button {
           withAnimation(.easeInOut(duration: 0.2)) { open.toggle() }
         } label: {
-          HStack(spacing: 10) {
+          HStack(spacing: Space.edge) {
             RemoteImage(url: item.imageURL.flatMap(URL.init(string:)), contentMode: .fit)
-              .frame(width: 36, height: 36).background(Color.white.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: 6))
+              .frame(width: 36, height: 36).background(Color.white.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-              HStack(spacing: 6) {
+              HStack(spacing: Space.small) {
                 Text(item.name).font(.subheadline.weight(.semibold)).foregroundColor(.primary).lineLimit(2)
                 if watcher.isNew(item.id) {
                   Text("NEW").font(.system(size: 9, weight: .heavy)).foregroundColor(.white)
@@ -1110,7 +1121,7 @@ struct DropRow: View {
 
   var body: some View {
     HStack(spacing: 12) {
-      RemoteImage(url: drop.rewardImageURL.flatMap(URL.init(string:)), contentMode: .fit).frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: 6))
+      RemoteImage(url: drop.rewardImageURL.flatMap(URL.init(string:)), contentMode: .fit).frame(width: 40, height: 40).clipShape(RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
       VStack(alignment: .leading, spacing: 4) {
         Text(drop.reward).font(.subheadline.weight(.semibold))
         if drop.claimed {

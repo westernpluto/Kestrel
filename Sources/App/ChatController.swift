@@ -1845,9 +1845,8 @@ struct ChatPanel: View {
                 Text("GIFs").tag(1)
               }
               .pickerStyle(.segmented)
-              .padding(.horizontal, 10)
-              .padding(.top, 2)
-              .padding(.bottom, 8)
+              .padding(.horizontal, Space.edge)
+              .padding(.bottom, Space.small)
               .onChange(of: pickerTab) { tab in if tab == 1 { gifKeyboard.prepare(channelID: chat.channel.id) } }
             }
             if pickerTab == 1 {
@@ -1936,14 +1935,14 @@ struct ChatPanel: View {
   }
 
   private func pill(_ text: String, systemImage: String? = nil) -> some View {
-    HStack(spacing: 5) {
+    HStack(spacing: Space.tight) {
       if let systemImage { Image(systemName: systemImage) }
       Text(text)
     }
     .font(.caption.weight(.semibold))
-    .padding(.horizontal, 10).padding(.vertical, 5)
+    .padding(.horizontal, Space.edge).padding(.vertical, Space.tight)
     .background(.ultraThinMaterial, in: Capsule())
-    .padding(.top, 8)
+    .padding(.top, Space.small)
     .allowsHitTesting(false)
   }
 
@@ -1983,20 +1982,20 @@ struct ChatPanel: View {
 
   private var suggestionStrip: some View {
     ScrollView(.horizontal, showsIndicators: false) {
-      HStack(spacing: 6) {
+      HStack(spacing: Space.small) {
         ForEach(suggestions, id: \.self) { suggestion in
           switch suggestion {
           case .emote(let emote):
             Button {
               complete(with: emote.name)
             } label: {
-              HStack(spacing: 6) {
+              HStack(spacing: Space.small) {
                 CachedImage(url: emote.url, maxPixels: 112, contentMode: .scaleAspectFit, placeholder: nil)
                   .frame(width: 26, height: 26)
                 Text(emote.name).font(.footnote.weight(.semibold)).lineLimit(1)
               }
-              .padding(.horizontal, 8).padding(.vertical, 5)
-              .background(Color.white.opacity(0.08), in: Capsule())
+              .padding(.horizontal, Space.edge).frame(height: 36)
+              .background(Color.field, in: Capsule())
             }
             .buttonStyle(PressableStyle())
           case .chatter(let name):
@@ -2004,15 +2003,15 @@ struct ChatPanel: View {
               complete(with: "@" + name)
             } label: {
               Text("@" + name).font(.footnote.weight(.semibold))
-                .padding(.horizontal, 10).padding(.vertical, 8)
-                .background(Color.white.opacity(0.08), in: Capsule())
+                .padding(.horizontal, Space.edge).frame(height: 36)
+                .background(Color.field, in: Capsule())
             }
             .buttonStyle(PressableStyle())
           }
         }
       }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 6)
+      .padding(.horizontal, Space.edge)
+      .padding(.top, Space.small)
     }
     .foregroundColor(.white)
   }
@@ -2074,22 +2073,22 @@ struct ChatPanel: View {
   @ViewBuilder
   private var inputBar: some View {
     if chat.isReplay {
-      HStack(spacing: 6) {
+      HStack(spacing: Space.small) {
         Image(systemName: "clock.arrow.circlepath")
         Text("Chat replay")
       }
       .font(.caption.weight(.semibold))
       .foregroundColor(.secondary)
       .frame(maxWidth: .infinity)
-      .padding(.vertical, 10)
+      .padding(.vertical, Space.small)
     } else if account.session != nil {
-      VStack(alignment: .leading, spacing: 4) {
+      VStack(alignment: .leading, spacing: Space.tight) {
         if let warning {
           Label(warning, systemImage: "exclamationmark.circle.fill")
-            .font(.caption2.weight(.semibold)).foregroundColor(.orange).padding(.horizontal, 4)
+            .font(.caption2.weight(.semibold)).foregroundColor(.orange)
             .transition(.opacity)
         } else if let rules = chat.roomRules {
-          Text(rules).font(.caption2).foregroundColor(.secondary).padding(.horizontal, 4)
+          Text(rules).font(.caption2).foregroundColor(.secondary)
         }
         // Bottom-aligned: as the box grows with longer messages, its buttons stay by the last line.
         // A narrow chat (beside the video, in landscape): round bubbles with icons instead of
@@ -2098,7 +2097,7 @@ struct ChatPanel: View {
         let compact = inputWidth < Self.compactInputWidth
         let writing = focused || pickerOpen || !draftIsEmpty
         let collapsed = compact && !writing
-        HStack(alignment: .bottom, spacing: 8) {
+        HStack(alignment: .bottom, spacing: Space.small) {
           if !(compact && writing) {
             PointsButton(community: chat.community, compact: compact)
               .transition(.scale(scale: 0.6).combined(with: .opacity))
@@ -2110,10 +2109,10 @@ struct ChatPanel: View {
             emoteURL: { chat.emoteURL(for: $0) }, onSubmit: send
           )
           .frame(minHeight: EmoteTextField.minHeight)
-          .padding(.leading, collapsed ? 0 : 12)
+          .padding(.leading, collapsed ? 0 : Space.edge)
           .padding(.trailing, collapsed ? 0 : 40)
           .frame(width: collapsed ? 36 : nil)
-          .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+          .background(Color.field, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
           // Collapsed: a chat bubble (a tap on it is a tap in the box, which opens the keyboard).
           .overlay {
             if collapsed {
@@ -2132,14 +2131,14 @@ struct ChatPanel: View {
           if collapsed {
             emoteButton
               .frame(width: 36, height: 36)
-              .background(Color.white.opacity(0.08), in: Circle())
+              .background(Color.field, in: Circle())
               .transition(.scale(scale: 0.6).combined(with: .opacity))
             Spacer(minLength: 0)
           } else {
             Button(action: send) {
               Image(systemName: "paperplane.fill").font(.system(size: 16, weight: .semibold))
                 .frame(width: 36, height: 36)
-                .background(draftIsEmpty ? Color.white.opacity(0.08) : Color.accentTeal, in: Circle())
+                .background(draftIsEmpty ? Color.field : Color.accentTeal, in: Circle())
                 .contentShape(Rectangle().inset(by: -4))
                 .foregroundColor(.white)
                 .animation(.easeInOut(duration: 0.15), value: draftIsEmpty)
@@ -2152,8 +2151,8 @@ struct ChatPanel: View {
         .animation(.easeInOut(duration: 0.2), value: collapsed)
         .animation(.easeInOut(duration: 0.2), value: compact && writing)
       }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 8)
+      .padding(.horizontal, Space.edge)
+      .padding(.vertical, Space.small)
       .background(
         GeometryReader { proxy in
           Color.clear
@@ -2167,11 +2166,13 @@ struct ChatPanel: View {
       } label: {
         Label("Sign in with Twitch to chat", systemImage: "bubble.left.and.text.bubble.right")
           .font(.subheadline.weight(.semibold))
-          .frame(maxWidth: .infinity)
-          .padding(.vertical, 10)
+          .frame(maxWidth: .infinity, minHeight: 36)
+          .background(Color.field, in: Capsule())
       }
-      .padding(.horizontal, 10)
-      .padding(.vertical, 6)
+      .buttonStyle(PressableStyle())
+      .foregroundColor(.accentTeal)
+      .padding(.horizontal, Space.edge)
+      .padding(.vertical, Space.small)
     }
   }
 
@@ -2225,14 +2226,14 @@ struct EmotePicker: View {
       if sections.isEmpty, loaded {
         // (It said "Loading emotes…" forever: signed out, on a channel with no 7TV, BTTV or FFZ
         // emotes, there are none to load.)
-        VStack(spacing: 6) {
+        VStack(spacing: Space.small) {
           Image(systemName: "face.smiling").font(.title2).foregroundColor(.secondary)
           Text(TwitchAccount.shared.session == nil ? "Sign in to use your Twitch emotes" : "No emotes here yet")
             .font(.footnote).foregroundColor(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if sections.isEmpty {
-        VStack(spacing: 6) {
+        VStack(spacing: Space.small) {
           ProgressView()
           Text("Loading emotes…").font(.footnote).foregroundColor(.secondary)
         }
@@ -2268,7 +2269,7 @@ struct EmotePicker: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
               }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, Space.edge)
             .animation(.easeInOut(duration: 0.2), value: current)
           }
           .frame(height: 46)

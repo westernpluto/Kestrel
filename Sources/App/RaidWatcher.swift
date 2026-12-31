@@ -256,8 +256,8 @@ struct RaidBanner: View {
   private func banner<Buttons: View>(
     _ event: RaidEvent, title: String, countdown: Bool, @ViewBuilder buttons: () -> Buttons
   ) -> some View {
-    HStack(spacing: 10) {
-      Avatar(url: event.targetProfileImage, size: 30)
+    HStack(spacing: Space.small) {
+      Avatar(url: event.targetProfileImage, size: 32)
       VStack(alignment: .leading, spacing: 1) {
         Text(title).font(.subheadline.weight(.bold)).lineLimit(1)
         if countdown, let deadline = raids.deadline {
@@ -270,9 +270,7 @@ struct RaidBanner: View {
       buttons()
     }
     .foregroundColor(.white)
-    .padding(.leading, 8)
-    .padding(.trailing, 8)
-    .padding(.vertical, 7)
+    .padding(Space.small)
     .background(.ultraThinMaterial, in: Capsule())
     .background(Color.black.opacity(0.35), in: Capsule())
     .environment(\.colorScheme, .dark)
@@ -303,7 +301,7 @@ private struct RaidButtonStyle: ButtonStyle {
     configuration.label
       .font(.subheadline.weight(.bold))
       .padding(.horizontal, 12)
-      .padding(.vertical, 6)
+      .padding(.vertical, Space.small)
       .background(prominent ? Color.accentTeal : Color.white.opacity(0.18), in: Capsule())
       .foregroundColor(prominent ? .black : .white)
       .scaleEffect(configuration.isPressed ? 0.95 : 1)

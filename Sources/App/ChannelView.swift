@@ -77,35 +77,42 @@ private struct ChannelTop: View {
   @EnvironmentObject private var app: AppModel
   @Environment(\.feedWidth) private var width
   @Environment(\.feedFoldGap) private var foldGap
+  @Environment(\.pageMargins) private var margins
   @State private var wholeAbout = false
 
   var body: some View {
     if width >= 600, let stream = page?.stream {
-      // Two halves, so iPhone Duo's fold runs between them.
-      HStack(alignment: .top, spacing: max(20, foldGap)) {
-        StreamCard(stream: stream).frame(maxWidth: .infinity)
+      // Two halves, so iPhone Duo's fold runs between them. In a window with more columns than two, the stream
+      // is as wide as one of the videos under it, or two if they're small (half of a Mac's screen left the
+      // other half empty).
+      let columns = CGFloat(FeedGrid.columns(width))
+      let tile = (width - margins.leading - margins.trailing - Space.gap * (columns - 1)) / columns
+      let span: CGFloat = tile >= 320 ? 1 : 2
+      HStack(alignment: .top, spacing: max(Space.gap, foldGap)) {
+        StreamCard(stream: stream)
+          .frame(maxWidth: columns > 2 ? tile * span + Space.gap * (span - 1) : .infinity)
         about.frame(maxWidth: .infinity, alignment: .topLeading)
       }
-      .feedRow(top: 12, bottom: 12)
+      .feedRow(top: Space.tight)
       .onAppear { pastHeader = false }
       .onDisappear { pastHeader = true }
     } else {
-      about.feedRow(top: 4, bottom: 10)
+      about.feedRow(top: Space.tight)
         .onAppear { pastHeader = false }
         .onDisappear { pastHeader = true }
-      if let stream = page?.stream { StreamCard(stream: stream).feedRow(top: 6, bottom: 10) }
+      if let stream = page?.stream { StreamCard(stream: stream).feedRow() }
     }
   }
 
   private var about: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      HStack(spacing: 14) {
+    VStack(alignment: .leading, spacing: Space.edge) {
+      HStack(spacing: Space.edge) {
         // (Live, the ring is the 72 points across, in line with everything under it.)
         let live = page?.stream != nil
         Avatar(url: channel.profileImageURL, size: live ? 63 : 72)
           .overlay(Circle().strokeBorder(live ? Color.liveRed : .clear, lineWidth: 2.5).padding(-4.5))
           .frame(width: 72, height: 72)
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: Space.line) {
           Text(channel.name).font(.title2.weight(.bold)).lineLimit(1).minimumScaleFactor(0.6)
           if let facts { Text(facts).font(.subheadline).foregroundColor(.secondary).lineLimit(2) }
         }
@@ -117,7 +124,7 @@ private struct ChannelTop: View {
           .lineLimit(wholeAbout ? nil : 3)
           .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { wholeAbout.toggle() } }
       }
-      HStack(spacing: 8) {
+      HStack(spacing: Space.small) {
         FollowButton(channel: channel, pill: true)
         if page != nil, page?.stream == nil {
           // Their chat while they're offline; the stream's offered once they go live.
@@ -146,7 +153,7 @@ struct VideoRows: View {
 
   var body: some View {
     if !paginator.items.isEmpty {
-      Text("Videos").font(.headline).feedRow(top: 10, bottom: 2)
+      FeedHeader(title: "Videos")
     }
     // Rows on a phone; two (or more) columns of them on a wide screen. Hold one to download it.
     // (UIKit's hold menu lifts just the video held, even with several in a list row.)
@@ -168,7 +175,7 @@ private struct VideoTile: View {
 
   var body: some View {
     let card = columns > 1 || typeSize.isAccessibilitySize
-    HoldMenuTile(cornerRadius: card ? 10 : 8, menu: { VideoMenu.make(video) }) { VideoRow(video: video, card: card) }
+    HoldMenuTile(cornerRadius: card ? Corner.card : Corner.picture, menu: { VideoMenu.make(video) }) { VideoRow(video: video, card: card) }
   }
 }
 
@@ -183,24 +190,24 @@ struct VideoRow: View {
     Button {
       AppModel.shared.playing = .video(video)
     } label: {
-      let layout = card ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+      let layout = card ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.small)) : AnyLayout(HStackLayout(alignment: .top, spacing: Space.edge))
       layout {
         Color.clear
           .aspectRatio(16 / 9, contentMode: .fit)
-          .frame(width: card ? nil : 156)
+          .frame(width: card ? nil : StreamRow.pictureWidth)
           .overlay { thumbnail }
           .overlay(alignment: .bottomTrailing) {
-            Text(Format.duration(video.lengthSeconds)).font(.caption2.monospacedDigit())
-              .padding(.horizontal, 4).padding(.vertical, 1)
-              .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 3)).foregroundColor(.white)
-              .padding(.horizontal, 4).padding(.bottom, 7)
+            // (Up from the line that shows how far you got.)
+            Text(Format.duration(video.lengthSeconds)).pictureBadge()
+              .padding(card ? Space.small : Space.tight)
+              .padding(.bottom, history.progress(for: video) == nil ? 0 : Space.tight)
           }
           .overlay(alignment: .topLeading) { saveBadge }
           .overlay(alignment: .bottom) {
             if let progress = history.progress(for: video) { WatchProgressBar(progress: progress) }
           }
-          .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        VStack(alignment: .leading, spacing: 3) {
+          .clipShape(RoundedRectangle(cornerRadius: card ? Corner.card : Corner.picture, style: .continuous))
+        VStack(alignment: .leading, spacing: Space.line) {
           Text(video.title).font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
           Text([video.categoryName, Format.relative(video.createdAt)].compactMap { $0 }.joined(separator: " · "))
             .font(.caption).foregroundColor(.secondary).lineLimit(1)
@@ -259,12 +266,9 @@ private struct VideoSaveBadge: View {
 
 private extension View {
   func badgeStyle() -> some View {
-    font(.caption2.weight(.semibold).monospacedDigit())
-      .labelStyle(.titleAndIcon)
-      .padding(.horizontal, 5).padding(.vertical, 2)
-      .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 4))
-      .foregroundColor(.accentTeal)
-      .padding(5)
+    labelStyle(.titleAndIcon)
+      .pictureBadge(.accentTeal)
+      .padding(Space.tight)
   }
 }
 

@@ -497,7 +497,8 @@ struct MultiviewScreen: View {
     .scaleEffect(1 - min(0.3, pull / 1400), anchor: .bottomTrailing)
     .offset(y: pull * 0.35)
     .preferredColorScheme(.dark)
-    .statusBarHidden(true)
+    // (Held upright, an iPhone keeps the band over the pictures clear either way: see PlayerScreen.)
+    .statusBarHidden(!PlayerScreen.bandOnTop(AppWindow.current?.safeAreaInsets))
     .persistentSystemOverlays(.hidden)
     .sheet(isPresented: $picking, onDismiss: { showChrome() }) { MultiviewPicker(model: model) }
     // (Being pulled up from the dock it's on screen but not open yet: opened once let go.)
@@ -655,7 +656,7 @@ struct MultiviewScreen: View {
           } preview: {
             Label(tile.channel.name, systemImage: "arrow.up.and.down.and.arrow.left.and.right")
               .font(.subheadline.weight(.semibold))
-              .padding(.horizontal, 14).padding(.vertical, 10)
+              .padding(.horizontal, Space.edge).padding(.vertical, Space.small)
               .background(Color.accentTeal, in: Capsule())
               .foregroundColor(.white)
           }
@@ -924,12 +925,12 @@ struct MultiviewScreen: View {
   // MARK: Pieces
 
   private var topBar: some View {
-    HStack(spacing: 2) {
+    HStack(spacing: Space.tight) {
       barButton("chevron.down", label: "Tuck multi-view away") { minimize() }
       Text("Multi-view").font(.headline)
       Text("\(model.tiles.count)/\(MultiviewModel.maxTiles)").font(.subheadline.monospacedDigit()).foregroundColor(.secondary)
-        .padding(.leading, 4)
-      Spacer(minLength: 4)
+        .padding(.leading, Space.tight)
+      Spacer(minLength: Space.tight)
       if model.tiles.count > 1 {
         barButton(
           focus ? "rectangle.grid.2x2" : "rectangle.inset.topleft.filled",
@@ -967,7 +968,6 @@ struct MultiviewScreen: View {
         .opacity(model.isFull ? 0.4 : 1)
       barButton("xmark", label: "Close multi-view") { app.closeMultiview() }
     }
-    .padding(.horizontal, 6)
     .padding(Mac.windowButtons)
     .foregroundColor(.white)
   }
@@ -987,15 +987,15 @@ struct MultiviewScreen: View {
 
   private func chatColumn(_ chat: ChatController, bottomInset: CGFloat, safeBottom: CGFloat) -> some View {
     VStack(spacing: 0) {
-      HStack(spacing: 6) {
-        Avatar(url: chat.channel.profileImageURL, size: 18)
+      HStack(spacing: Space.small) {
+        Avatar(url: chat.channel.profileImageURL, size: 20)
         Text("\(chat.channel.name)'s chat").font(.caption.weight(.semibold)).lineLimit(1)
         Spacer()
       }
       .foregroundColor(.white.opacity(0.85))
-      .padding(.horizontal, 12)
-      .frame(height: 28)
-      Divider().overlay(Color.white.opacity(0.08))
+      .padding(.horizontal, Space.edge)
+      .frame(height: 36)
+      Divider().overlay(Color.hairline)
       ChatPanel(
         chat: chat, bottomInset: bottomInset, keyboardUp: keyboard.overlap > 0, safeBottom: safeBottom, compact: true, active: true, surface: .panel
       )
@@ -1014,7 +1014,7 @@ struct MultiviewScreen: View {
         picking = true
       } label: {
         Label("Add streams", systemImage: "plus").font(.subheadline.weight(.semibold))
-          .padding(.horizontal, 16).padding(.vertical, 10)
+          .padding(.horizontal, Space.gap).padding(.vertical, Space.edge)
           .background(Color.accentTeal, in: Capsule())
           .foregroundColor(.black)
       }
@@ -1039,11 +1039,11 @@ struct MultiviewDockSpot: View {
     // The mini player's corner (above the mini player when there is one), as padding from the
     // safe area's corner.
     let corner = MiniCorner.frame(window: bounds, insets: insets, tabBar: app.tabBarHeight, rail: app.tabRail)
-    let bottom = bounds.height - insets.bottom - corner.maxY + (app.playing != nil ? corner.height + 10 : 0)
+    let bottom = bounds.height - insets.bottom - corner.maxY + (app.playing != nil ? corner.height + Space.edge : 0)
     // Tap to open, hold for more. (Swipes on it opened or threw it away by accident.)
     MultiviewDock(model: model, open: open, close: close, closeNow: closeNow)
-      .padding(.trailing, max(10, bounds.width - insets.right - corner.maxX))
-      .padding(.bottom, max(10, bottom))
+      .padding(.trailing, max(0, bounds.width - insets.right - corner.maxX))
+      .padding(.bottom, max(Space.edge, bottom))
   }
 
   private func open() {
@@ -1080,7 +1080,7 @@ struct MultiviewDock: View {
   @ObservedObject private var pull = MultiviewPull.shared
 
   var body: some View {
-    HStack(spacing: 6) {
+    HStack(spacing: Space.small) {
       if model.tiles.isEmpty {
         // Nobody in it yet: say what it is (just an arrow was easy to miss).
         Image(systemName: "rectangle.split.2x2.fill")
@@ -1129,9 +1129,9 @@ struct MultiviewDock: View {
       .buttonStyle(PressableStyle(scale: 0.85))
       .accessibilityLabel("Close multi-view")
     }
-    .padding(.leading, 6)
+    .padding(.leading, Space.small)
     .padding(.trailing, 2)
-    .padding(.vertical, 5)
+    .padding(.vertical, Space.tight)
     .background(.ultraThinMaterial, in: Capsule())
     // The shadow cast by the capsule alone (on the whole dock it was worked out from its contents
     // every frame they changed).
@@ -1354,7 +1354,7 @@ struct MultiviewTileFace: View {
       }
     }
     .overlay(alignment: .topLeading) {
-      nameTag.padding(6)
+      nameTag.padding(Space.small)
         .opacity(chrome ? 1 : 0)
         .allowsHitTesting(chrome)
     }
@@ -1363,9 +1363,9 @@ struct MultiviewTileFace: View {
         Label(String(format: "%.1fs", latency), systemImage: "stopwatch")
           .font(.caption2.monospacedDigit())
           .labelStyle(StatLabelStyle())
-          .padding(.horizontal, 6).padding(.vertical, 3)
+          .padding(.horizontal, Space.small).padding(.vertical, Space.tight)
           .background(.black.opacity(0.55), in: Capsule())
-          .padding(6)
+          .padding(Space.small)
           .transition(.opacity)
       }
     }
@@ -1410,7 +1410,7 @@ struct MultiviewTileFace: View {
         player.retry()
       } label: {
         Label("Try again", systemImage: "arrow.clockwise").font(.caption.weight(.semibold))
-          .padding(.horizontal, 10).padding(.vertical, 6)
+          .padding(.horizontal, Space.edge).padding(.vertical, Space.small)
           .background(Color.white.opacity(0.15), in: Capsule())
       }
       .foregroundColor(.white)
@@ -1435,7 +1435,7 @@ struct MultiviewTileFace: View {
       .accessibilityLabel(heard ? "Mute \(channel.name)" : "Hear \(channel.name) too")
     }
     .foregroundColor(.white)
-    .padding(.leading, 3)
+    .padding(.leading, Space.tight)
     .background(.black.opacity(0.6), in: Capsule())
   }
 }
@@ -1486,12 +1486,12 @@ struct MultiviewPicker: View {
                 model.add(stream.channel)
               }
             } label: {
-              HStack(spacing: 12) {
+              HStack(spacing: Space.edge) {
                 RemoteImage(url: TwitchAPI.image(stream.previewImageURL, width: 320, height: 180))
                   .aspectRatio(16 / 9, contentMode: .fit)
-                  .frame(width: 92)
-                  .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                VStack(alignment: .leading, spacing: 2) {
+                  .frame(width: 100)
+                  .clipShape(RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
+                VStack(alignment: .leading, spacing: Space.line) {
                   Text(stream.channel.name).font(.subheadline.weight(.semibold)).foregroundColor(.primary)
                   Text(stream.title).font(.caption).foregroundColor(.secondary).lineLimit(1)
                   Text([Format.viewers(stream.viewers) + " watching", stream.category?.name].compactMap { $0 }.joined(separator: " · "))
@@ -1516,6 +1516,7 @@ struct MultiviewPicker: View {
           )
         }
       }
+      .settingsPage(sheet: true)
       .navigationTitle("Add streams")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {

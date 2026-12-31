@@ -1025,7 +1025,7 @@ struct PickerEmoteImage: View {
           Color.clear
         } else {
           // Still coming: a faint tile, so a slow connection doesn't look like an empty menu.
-          RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.06))
+          RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.06))
         }
       }
       .task(id: url) {

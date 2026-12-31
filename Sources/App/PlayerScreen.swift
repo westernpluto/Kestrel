@@ -635,7 +635,8 @@ final class LayoutHold {
 /// screen edges).
 struct PlayerLayout: Equatable {
   var video: CGRect
-  /// Padding that keeps the controls inside the safe area.
+  /// Padding that keeps the controls inside the safe area. (Nothing on top of it: the buttons' own 44 points
+  /// of touch put what's seen of them `Space.edge` from the side, in line with everything under the video.)
   var controls: EdgeInsets
   var info: CGRect?
   var panel: CGRect
@@ -670,7 +671,7 @@ struct PlayerLayout: Equatable {
   /// tap doesn't rock the screen (and clear of the picture).
   var deck: CGRect?
 
-  static let infoHeight: CGFloat = 62
+  static let infoHeight: CGFloat = 40 + 2 * Space.edge
   static let deckHeight: CGFloat = 156
   /// iPhone Duo's outer screen: iOS keeps a status strip this wide (84 pt) clear along its right
   /// edge (held upright), but only the camera (at its top) and the clock and signal under it are
@@ -721,7 +722,7 @@ struct PlayerLayout: Equatable {
       fullScreen = true
       info = nil
       video = CGRect(x: windowLeft, y: windowTop, width: windowRight - windowLeft, height: windowHeight)
-      controls = EdgeInsets(top: insets.top + 8, leading: insets.leading + 8, bottom: insets.bottom + 4, trailing: insets.trailing + 8)
+      controls = EdgeInsets(top: insets.top + 8, leading: insets.leading, bottom: insets.bottom + 4, trailing: insets.trailing)
       let chat = min(max(chatWidth, Self.largeMinChat(theater: theater)), (windowRight - windowLeft) * 0.45).rounded()
       chatOnLeft = landscape && stripOnRight
       panel = chatOnLeft
@@ -789,8 +790,8 @@ struct PlayerLayout: Equatable {
         details = room >= 80 ? CGRect(x: textLeft, y: detailsTop, width: textWidth, height: room) : nil
       }
       controls = EdgeInsets(
-        top: max(0, -video.minY) + 2, leading: max(0, -columnLeft) + 6, bottom: 2,
-        trailing: max(0, columnRight - safe.width) + 6)
+        top: max(0, -video.minY) + 2, leading: max(0, -columnLeft), bottom: 2,
+        trailing: max(0, columnRight - safe.width))
       panelVisible = true
       return
     }
@@ -826,7 +827,7 @@ struct PlayerLayout: Equatable {
         ? ((width - videoWidth) / 2).rounded() : videoLeft + ((videoSpan - videoWidth) / 2).rounded()
       video = CGRect(x: videoX, y: videoTop, width: videoWidth, height: videoHeight)
       controls = EdgeInsets(
-        top: max(0, -videoTop) + 2, leading: max(0, -video.minX) + 6, bottom: 2, trailing: max(0, video.maxX - width) + 6)
+        top: max(0, -videoTop) + 2, leading: max(0, -video.minX), bottom: 2, trailing: max(0, video.maxX - width))
       // iPhone Duo's outer screen: below the status strip's clock and signal, the strip is empty,
       // so the info bar and chat run the window's whole width (iOS keeps all of it clear).
       let sideStrip = !large && max(insets.leading, insets.trailing) > Self.cornerStripWidth
@@ -921,12 +922,12 @@ struct PlayerLayout: Equatable {
       if chatOnLeft {
         panel = CGRect(x: left, y: top, width: chat, height: height)
         panelPadding = EdgeInsets(top: insets.top + 6, leading: 12, bottom: bottomPad, trailing: 0)
-        controls = EdgeInsets(top: insets.top + 8, leading: chat + 8, bottom: insets.bottom + 4, trailing: clearance + 8)
+        controls = EdgeInsets(top: insets.top + 8, leading: chat, bottom: insets.bottom + 4, trailing: clearance)
       } else {
         panel = CGRect(x: right - chat, y: top, width: chat, height: height)
         panelPadding = EdgeInsets(
           top: insets.top + 6, leading: 0, bottom: bottomPad, trailing: cameraOnChatSide ? clearance : 12)
-        controls = EdgeInsets(top: insets.top + 8, leading: clearance + 8, bottom: insets.bottom + 4, trailing: chat + 8)
+        controls = EdgeInsets(top: insets.top + 8, leading: clearance, bottom: insets.bottom + 4, trailing: chat)
       }
       panelVisible = true
     } else if chatOpen {
@@ -936,13 +937,13 @@ struct PlayerLayout: Equatable {
         panel = CGRect(x: left, y: top, width: chat, height: height)
         panelPadding = EdgeInsets(top: insets.top + 6, leading: 12, bottom: bottomPad, trailing: 0)
         video = CGRect(x: panel.maxX, y: top, width: right - panel.maxX, height: height)
-        controls = EdgeInsets(top: insets.top + 8, leading: 8, bottom: insets.bottom + 4, trailing: clearance + 8)
+        controls = EdgeInsets(top: insets.top + 8, leading: 0, bottom: insets.bottom + 4, trailing: clearance)
       } else {
         panel = CGRect(x: right - chat, y: top, width: chat, height: height)
         panelPadding = EdgeInsets(
           top: insets.top + 6, leading: 0, bottom: bottomPad, trailing: cameraOnChatSide ? clearance : 12)
         video = CGRect(x: left, y: top, width: panel.minX - left, height: height)
-        controls = EdgeInsets(top: insets.top + 8, leading: clearance + 8, bottom: insets.bottom + 4, trailing: 8)
+        controls = EdgeInsets(top: insets.top + 8, leading: clearance, bottom: insets.bottom + 4, trailing: 0)
       }
       panelVisible = true
     } else {
@@ -1115,8 +1116,8 @@ struct PlayerLayout: Equatable {
       out.foldAligned = false
       out.panel = CGRect(x: left, y: chatTop, width: width, height: safe.height + insets.bottom - chatTop)
       out.panelPadding = EdgeInsets(
-        top: 2, leading: insets.leading + 8, bottom: panelPadding.bottom, trailing: insets.trailing + 8)
-      out.controls = EdgeInsets(top: insets.top, leading: insets.leading + 6, bottom: 0, trailing: insets.trailing + 6)
+        top: 2, leading: insets.leading, bottom: panelPadding.bottom, trailing: insets.trailing)
+      out.controls = EdgeInsets(top: insets.top, leading: insets.leading, bottom: 0, trailing: insets.trailing)
       return out
     }
     // Portrait, or a large window: the strip at the top of the video's place.
@@ -1184,8 +1185,8 @@ struct PlayerLayout: Equatable {
       out.chatOnLeft = chatOnLeft
       out.landscape = true
       out.controls = EdgeInsets(
-        top: max(0, -out.video.minY) + 2, leading: max(0, -out.video.minX) + 6, bottom: 2,
-        trailing: max(0, out.video.maxX - safe.width) + 6)
+        top: max(0, -out.video.minY) + 2, leading: max(0, -out.video.minX), bottom: 2,
+        trailing: max(0, out.video.maxX - safe.width))
     } else {
       // Like a laptop: the video above the fold, everything else below it.
       guard crease.minY > windowTop + 160, crease.maxY < windowBottom - 200 else { return self }
@@ -1213,8 +1214,8 @@ struct PlayerLayout: Equatable {
       out.panelPadding = EdgeInsets(top: 0, leading: 0, bottom: typing > 0 ? typing : max(0, insets.bottom - 20), trailing: 0)
       out.landscape = false
       out.controls = EdgeInsets(
-        top: max(0, -out.video.minY) + 2, leading: max(0, -out.video.minX) + 6, bottom: 2,
-        trailing: max(0, out.video.maxX - safe.width) + 6)
+        top: max(0, -out.video.minY) + 2, leading: max(0, -out.video.minX), bottom: 2,
+        trailing: max(0, out.video.maxX - safe.width))
     }
     return out
   }
@@ -1234,7 +1235,7 @@ struct PlayerLayout: Equatable {
   /// Room to leave under scrolling content for the mini player.
   static var miniInset: CGFloat {
     let width = min(AppWindow.bounds.width, 520) * 0.5
-    return (width * 9 / 16).rounded() + 20
+    return (width * 9 / 16).rounded() + 2 * Space.edge
   }
 }
 
@@ -1263,10 +1264,13 @@ enum MiniCorner {
     let height = (width * 9 / 16).rounded()
     // No bottom bar: just clear of the home indicator.
     let covered = tabBar > 0 ? max(tabBar, 49 + steady.bottom) : steady.bottom
-    let maxY = window.height - covered - 10
-    var maxX = window.width - steady.right - 10
+    let maxY = window.height - covered - Space.edge
+    // In line with the page behind it: iOS's own margins (see PageMargins), which are nothing beside iPhone
+    // Duo's strip.
+    let margin: CGFloat = steady.right > 0 ? 0 : window.width >= 414 ? 20 : 16
+    var maxX = window.width - steady.right - margin
     if !rail.isNull, rail.midX > window.width / 2, rail.maxY > maxY - height, rail.minY < maxY {
-      maxX = min(maxX, rail.minX - 10)
+      maxX = min(maxX, rail.minX - Space.small)
     }
     return CGRect(x: maxX - width, y: maxY - height, width: width, height: height)
   }
@@ -1401,6 +1405,13 @@ struct PlayerScreen: View {
     return insets.leading > insets.trailing
   }
 
+  /// A phone held upright whose status bar has a band of its own, over the video (a Dynamic Island's or a
+  /// notch's; a phone without one gives its thinner band to the video, and iPhone Duo has its strip).
+  static func bandOnTop(_ insets: EdgeInsets) -> Bool { insets.top >= 44 && max(insets.leading, insets.trailing) < 1 }
+  static func bandOnTop(_ insets: UIEdgeInsets?) -> Bool {
+    insets.map { bandOnTop(EdgeInsets(top: $0.top, leading: $0.left, bottom: $0.bottom, trailing: $0.right)) } ?? false
+  }
+
   var body: some View {
     GeometryReader { geometry in
       // Laid out by the window as it was while the app was in front until it's in front again:
@@ -1517,7 +1528,7 @@ struct PlayerScreen: View {
         }
 
         if let details = layout.details {
-          StreamDetailsPanel(model: model, target: target, roomy: details.height >= 200 && !app.playerMinimized)
+          StreamDetailsPanel(model: model, target: target, roomy: details.height >= 180 && !app.playerMinimized)
             .frame(width: details.width, height: details.height)
             .offset(x: details.minX, y: details.minY + progress * 140)
             .opacity(expandedOpacity)
@@ -1615,11 +1626,11 @@ struct PlayerScreen: View {
           }
         )
         .frame(width: video.width, height: video.height)
-        .clipShape(RoundedRectangle(cornerRadius: 12 * progress, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: Corner.card * progress, style: .continuous))
         // The mini player's edge: a hairline, so it reads as floating over the list (its shadow
         // barely shows on the black behind it).
         .overlay(
-          RoundedRectangle(cornerRadius: 12 * progress, style: .continuous)
+          RoundedRectangle(cornerRadius: Corner.card * progress, style: .continuous)
             .strokeBorder(Color.white.opacity(0.16 * Double(progress)), lineWidth: 1)
             .allowsHitTesting(false)
         )
@@ -1653,7 +1664,7 @@ struct PlayerScreen: View {
 
         // A raid by this channel: counting down, or offered (over the video, or the offline strip).
         RaidBanner(raids: raids)
-          .padding(.horizontal, 12)
+          .padding(.horizontal, Space.edge)
           .padding(.bottom, folded ? 0 : 52)
           .frame(width: layout.video.width, height: layout.video.height, alignment: folded ? .center : .bottom)
           .offset(x: layout.video.minX, y: layout.video.minY)
@@ -1718,8 +1729,9 @@ struct PlayerScreen: View {
       // player is actually shrinking (not while a finger is still deciding): bringing it back
       // re-lays out the window, which cut the keyboard's slide short when a swipe put it away.
       // Portrait too: on iPhone Duo's front screen the time and signal sat over the picture.
-      // (Elsewhere hiding it moves nothing: the camera's room stays.)
-      .statusBarHidden((layout.fullScreen || layout.large || !landscape) && !app.playerMinimized)
+      // (An iPhone with a camera in its screen keeps that room clear over the video either way: a black
+      // band. There the time and battery stay in it.)
+      .statusBarHidden((layout.fullScreen || layout.large || (!landscape && !Self.bandOnTop(insets))) && !app.playerMinimized)
       .persistentSystemOverlays(layout.fullScreen && !app.playerMinimized ? .hidden : .automatic)
     }
     .ignoresSafeArea(.keyboard)
@@ -1961,7 +1973,7 @@ struct MiniPlayerShadow: UIViewRepresentable {
 
     override func layoutSubviews() {
       super.layoutSubviews()
-      layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: 12).cgPath
+      layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: Corner.card).cgPath
     }
   }
 }
@@ -2020,7 +2032,7 @@ struct MiniPlayerOverlay: View {
         } label: {
           Image(systemName: model.isPaused ? "play.fill" : "pause.fill")
             .font(.system(size: 17, weight: .bold))
-            .frame(width: 46, height: 44)
+            .frame(width: 44, height: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.85))
@@ -2028,8 +2040,8 @@ struct MiniPlayerOverlay: View {
         Spacer()
         Button(action: close) {
           Image(systemName: "xmark")
-            .font(.system(size: 16, weight: .bold))
-            .frame(width: 46, height: 44)
+            .font(.system(size: 17, weight: .bold))
+            .frame(width: 44, height: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.85))
@@ -2037,7 +2049,6 @@ struct MiniPlayerOverlay: View {
       }
       .foregroundColor(.white)
       .shadow(color: .black.opacity(0.6), radius: 3)
-      .padding(.horizontal, 2)
     }
   }
 }
@@ -2051,7 +2062,7 @@ struct OfflineBanner: View {
   @State private var pulse = false
 
   var body: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: Space.small) {
       button("chevron.down", label: "Minimize", action: minimize)
       if let live = model.liveAgain {
         Circle()
@@ -2073,8 +2084,8 @@ struct OfflineBanner: View {
         } label: {
           Label("Watch", systemImage: "play.fill")
             .font(.subheadline.weight(.bold))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
+            .padding(.horizontal, Space.edge)
+            .frame(minHeight: 32)
             .background(Color.accentTeal, in: Capsule())
             .foregroundColor(.black)
         }
@@ -2101,9 +2112,9 @@ struct OfflineBanner: View {
   private func button(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
     Button(action: action) {
       Image(systemName: systemImage)
-        .font(.system(size: 16, weight: .semibold))
-        .frame(width: 36, height: 36)
-        .contentShape(Rectangle().inset(by: -4))
+        .font(.system(size: 18, weight: .semibold))
+        .frame(width: 44, height: 44)
+        .contentShape(Rectangle())
     }
     .buttonStyle(PressableStyle(scale: 0.9))
     .accessibilityLabel(label)

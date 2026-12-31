@@ -547,9 +547,9 @@ struct RecordingsView: View {
 
       Section {
         ForEach(auto.rules) { rule in
-          HStack(spacing: 12) {
-            Avatar(url: rule.profileImageURL, size: 36)
-            VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: Space.edge) {
+            Avatar(url: rule.profileImageURL, size: 44)
+            VStack(alignment: .leading, spacing: Space.line) {
               Text(rule.name).font(.headline)
               Text(store.isRecording(rule.login) ? "Live: recording now" : "Whenever they go live · \(rule.qualityLabel)")
                 .font(.caption).foregroundColor(store.isRecording(rule.login) ? .liveRed : .secondary)
@@ -586,8 +586,9 @@ struct RecordingsView: View {
       }
       MiniPlayerSpacer()
     }
-    .blackPage()
+    .settingsPage()
     .navigationTitle("Recordings")
+    .navigationBarTitleDisplayMode(.inline)
     .onAppear { store.reload() }
     // (A stream asked for from inside the recording starts once it has gone: see "Watch live".)
     .fullScreenCover(item: $playing, onDismiss: RecordingHandoff.closed) { group in
@@ -607,6 +608,19 @@ struct RecordingsView: View {
   }
 }
 
+/// "REC", on something being recorded. (Not a Label: in a list it sets its icon apart, in a column of its own.)
+private struct RecordingBadge: View {
+  var body: some View {
+    HStack(spacing: Space.tight) {
+      Image(systemName: "record.circle.fill")
+      Text("REC")
+    }
+    .font(.caption2.weight(.heavy)).foregroundColor(.liveRed).fixedSize()
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel("Recording")
+  }
+}
+
 struct RecordingRow: View {
   let info: RecordingInfo
   let state: RecorderStatus.State?
@@ -616,14 +630,17 @@ struct RecordingRow: View {
   var pieces = 1
 
   var body: some View {
-    HStack(spacing: 12) {
+    HStack(spacing: Space.edge) {
       Avatar(url: info.profileImageURL, size: 44)
-      VStack(alignment: .leading, spacing: 3) {
-        HStack(spacing: 6) {
+      VStack(alignment: .leading, spacing: Space.line) {
+        HStack(spacing: Space.small) {
           Text(info.channelName).font(.headline).lineLimit(1)
           if let progress {
-            Label("\(Int(progress * 100))%", systemImage: "arrow.down.circle.fill")
-              .font(.caption2.weight(.heavy).monospacedDigit()).foregroundColor(.accentTeal).labelStyle(.titleAndIcon)
+            HStack(spacing: Space.tight) {
+              Image(systemName: "arrow.down.circle.fill")
+              Text("\(Int(progress * 100))%").monospacedDigit()
+            }
+            .font(.caption2.weight(.heavy)).foregroundColor(.accentTeal).fixedSize()
           } else if info.videoID != nil {
             Image(systemName: "arrow.down.circle").font(.caption).foregroundColor(.secondary)
               .accessibilityLabel("Downloaded video")
@@ -667,8 +684,7 @@ struct RecordingRow: View {
   private func badge(_ state: RecorderStatus.State) -> some View {
     switch state {
     case .recording, .starting:
-      Label("REC", systemImage: "record.circle.fill")
-        .font(.caption2.weight(.heavy)).foregroundColor(.liveRed).labelStyle(.titleAndIcon)
+      RecordingBadge()
     case .reconnecting:
       Text("Reconnecting…").font(.caption2.weight(.semibold)).foregroundColor(.orange)
     case .ended:
@@ -746,10 +762,10 @@ struct RecordingPlayerScreen: View {
         if playback.isFast {
           Label("2×", systemImage: "forward.fill")
             .font(.subheadline.weight(.bold)).foregroundColor(.white)
-            .padding(.horizontal, 14).padding(.vertical, 8)
+            .padding(.horizontal, Space.edge).padding(.vertical, Space.small)
             .background(.black.opacity(0.55), in: Capsule())
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .padding(.top, 14)
+            .padding(.top, Space.edge)
             .transition(.opacity)
             .allowsHitTesting(false)
         }
@@ -760,7 +776,7 @@ struct RecordingPlayerScreen: View {
         if let skipNotice {
           Label(skipNotice, systemImage: "forward.end.fill")
             .font(.footnote.weight(.semibold))
-            .padding(.horizontal, 14).padding(.vertical, 9)
+            .padding(.horizontal, Space.edge).padding(.vertical, Space.small)
             .background(.ultraThinMaterial, in: Capsule())
             .environment(\.colorScheme, .dark)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -823,8 +839,7 @@ struct RecordingPlayerScreen: View {
         Spacer(minLength: 0)
         bottomBar
       }
-      .padding(.horizontal, landscape ? 12 : 8)
-      .padding(.vertical, 6)
+      .padding(.vertical, Space.small)
       HStack(spacing: landscape ? 44 : 30) {
         roundButton(icon: "gobackward.10", size: 50, label: "Back 10 seconds") { playback.skip(by: -10) }
         roundButton(icon: playback.isPaused ? "play.fill" : "pause.fill", size: 64, label: playback.isPaused ? "Play" : "Pause") {
@@ -838,8 +853,9 @@ struct RecordingPlayerScreen: View {
     .foregroundColor(.white)
   }
 
+  // (Edges as in the player: the buttons' own touch puts what's seen of them `Space.edge` from the side.)
   private var topBar: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: Space.tight) {
       Button {
         dismiss()
       } label: {
@@ -847,17 +863,15 @@ struct RecordingPlayerScreen: View {
           .contentShape(Rectangle())
       }
       .accessibilityLabel("Close")
-      Avatar(url: info.profileImageURL, size: 30)
-      VStack(alignment: .leading, spacing: 1) {
-        HStack(spacing: 6) {
-          Text(info.channelName).font(.subheadline.weight(.bold))
-          if recording {
-            Label("REC", systemImage: "record.circle.fill").font(.caption2.weight(.heavy)).foregroundColor(.liveRed)
-              .labelStyle(.titleAndIcon)
+      Avatar(url: info.profileImageURL, size: 32).padding(.trailing, Space.tight)
+      VStack(alignment: .leading, spacing: 0) {
+        Text(info.channelName).font(.subheadline.weight(.bold))
+        // (On the title's line, which gives way: beside the name, it left three letters of it.)
+        HStack(spacing: Space.tight) {
+          if recording { RecordingBadge() }
+          if let title = info.title, !title.isEmpty {
+            Text(title).font(.caption).foregroundColor(.white.opacity(0.75))
           }
-        }
-        if let title = info.title, !title.isEmpty {
-          Text(title).font(.caption).foregroundColor(.white.opacity(0.75))
         }
       }
       .lineLimit(1)
@@ -883,9 +897,10 @@ struct RecordingPlayerScreen: View {
           dismiss()
         } label: {
           Text("Watch live").font(.footnote.weight(.semibold))
-            .padding(.horizontal, 11).padding(.vertical, 6)
+            .padding(.horizontal, Space.edge).padding(.vertical, Space.small)
             .background(Color.liveRed, in: Capsule())
         }
+        .padding(.trailing, Space.edge)
         .accessibilityHint("Closes the recording and opens the live stream")
       }
     }
@@ -909,8 +924,8 @@ struct RecordingPlayerScreen: View {
         BroadcastStrip(
           start: base, end: base + playback.end, position: base + playback.position,
           live: recording, liveNow: info.streamStartedAt.map { Date().timeIntervalSince($0) })
-          .padding(.horizontal, 8)
-          .padding(.bottom, 6)
+          .padding(.horizontal, Space.edge)
+          .padding(.bottom, Space.small)
       }
       if playback.end > 0 {
         SeekBar(
@@ -930,12 +945,12 @@ struct RecordingPlayerScreen: View {
             scheduleHide()
           }
         )
-        .padding(.horizontal, 4)
+        .padding(.horizontal, Space.edge)
       }
-      HStack(spacing: 10) {
+      HStack(spacing: Space.edge) {
         if let base {
           // On the stream's clock: when in the broadcast this is.
-          HStack(spacing: 5) {
+          HStack(spacing: Space.tight) {
             Image(systemName: "clock").font(.system(size: 10, weight: .bold)).foregroundColor(.white.opacity(0.7))
             Text(Format.duration(Int(base + playback.position))).font(.caption.monospacedDigit().weight(.semibold))
             Text("into the stream").font(.caption2).foregroundColor(.white.opacity(0.6))
@@ -954,7 +969,7 @@ struct RecordingPlayerScreen: View {
             scheduleHide()
           } label: {
             Text("LATEST").font(.caption.weight(.heavy))
-              .padding(.horizontal, 6).padding(.vertical, 2)
+              .padding(.horizontal, Space.small).padding(.vertical, Space.line)
               .background(playback.atNewest ? Color.liveRed : Color.gray, in: RoundedRectangle(cornerRadius: 4))
           }
           .accessibilityLabel("Jump to the newest part recorded")
@@ -978,10 +993,11 @@ struct RecordingPlayerScreen: View {
           scheduleHide()
         } label: {
           Image(systemName: fill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-            .font(.system(size: 17, weight: .semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
+            .font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(fill ? "Fit the picture" : "Fill the screen")
       }
+      .padding(.leading, Space.edge)
     }
   }
 
@@ -1066,7 +1082,7 @@ struct BroadcastStrip: View {
   var body: some View {
     let total = max(end, live ? (liveNow ?? end) : end, 1)
     VStack(alignment: .leading, spacing: 4) {
-      HStack(spacing: 6) {
+      HStack(spacing: Space.small) {
         Text("Recorded \(Format.duration(Int(start)))–\(live ? "now" : Format.duration(Int(end))) of the stream")
         Spacer(minLength: 6)
         Text(live ? "Live · \(Format.duration(Int(total)))" : Format.duration(Int(total)))

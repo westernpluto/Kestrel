@@ -82,8 +82,8 @@ struct MenuPill: View {
       .font(.footnote.weight(.bold))
       .lineLimit(1)
       .fixedSize()
-      .padding(.horizontal, 9).padding(.vertical, 5)
-      .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+      .padding(.horizontal, Space.small).padding(.vertical, 5)
+      .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
       .frame(minWidth: 44, minHeight: 44)
       .contentShape(Rectangle())
   }
@@ -179,14 +179,14 @@ struct SkipFlash: View {
   let seconds: Int
 
   var body: some View {
-    HStack(spacing: 6) {
+    HStack(spacing: Space.small) {
       if seconds < 0 { Image(systemName: "backward.fill") }
       Text("\(abs(seconds)) s").monospacedDigit()
       if seconds > 0 { Image(systemName: "forward.fill") }
     }
     .font(.subheadline.weight(.bold))
     .foregroundColor(.white)
-    .padding(.horizontal, 14).padding(.vertical, 9)
+    .padding(.horizontal, Space.edge).padding(.vertical, Space.small)
     .background(.black.opacity(0.55), in: Capsule())
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: seconds < 0 ? .leading : .trailing)
     .padding(.horizontal, 28)
@@ -245,8 +245,8 @@ struct ChannelTray: View {
       .frame(height: 130)
     }
     .foregroundColor(.white)
-    .padding(.leading, insets.leading + 8)
-    .padding(.trailing, insets.trailing + 8)
+    .padding(.leading, insets.leading + Space.edge)
+    .padding(.trailing, insets.trailing + Space.edge)
     .padding(.top, 28)
     .padding(.bottom, insets.bottom + 4)
     .background(
@@ -278,15 +278,9 @@ struct ChannelTray: View {
         RemoteImage(url: TwitchAPI.image(stream.previewImageURL, width: 440, height: 248))
           .frame(width: 150, height: 84)
           .overlay(alignment: .bottomLeading) {
-            HStack(spacing: 3) {
-              Circle().fill(Color.liveRed).frame(width: 6, height: 6)
-              Text(Format.viewers(stream.viewers)).font(.caption2.weight(.semibold)).monospacedDigit()
-            }
-            .padding(.horizontal, 5).padding(.vertical, 2)
-            .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 3))
-            .padding(4)
+            LiveBadge(viewers: stream.viewers).padding(Space.tight)
           }
-          .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+          .clipShape(RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
         Text(stream.channel.name).font(.footnote.weight(.semibold))
         Text(about).font(.caption2).foregroundColor(.white.opacity(0.7))
       }

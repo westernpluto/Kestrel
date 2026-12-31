@@ -136,6 +136,32 @@ enum ScreenTour {
       try? await Task.sleep(nanoseconds: 700_000_000)
       NotificationCenter.default.post(name: searchFor, object: "chess")
     case "settings": app.tab = .settings
+    case "page-ads", "page-notifications", "page-alerts", "page-log", "page-drops", "page-rewards", "page-picker",
+      "page-login":
+      // One of the pages behind a tap, on its own.
+      app.tab = .settings
+      try? await Task.sleep(nanoseconds: 600_000_000)
+      let page: AnyView
+      switch screen {
+      case "page-ads": page = AnyView(AdBlockingView())
+      case "page-notifications": page = AnyView(NotificationSettingsView())
+      case "page-alerts": page = AnyView(InstantAlertsView())
+      case "page-log": page = AnyView(ActivityLogView())
+      case "page-drops": page = AnyView(DropsView())
+      case "page-login": page = AnyView(TwitchLoginView())
+      case "page-picker": page = AnyView(MultiviewPicker(model: MultiviewModel()))
+      default:
+        guard let top = try? await TwitchAPI.shared.topStreams(first: 1).items.first else { return }
+        let community = CommunityModel(channel: top.channel)
+        community.start()
+        page = AnyView(RewardsSheet(community: community))
+      }
+      let own = ["page-rewards", "page-picker", "page-login"].contains(screen)
+      let host = UIHostingController(
+        rootView: Group { if own { page } else { NavigationStack { page } } }
+          .environmentObject(app).environmentObject(FavoritesStore.shared).environmentObject(AppSettings.shared)
+          .preferredColorScheme(.dark).tint(.accentTeal))
+      AppWindow.current?.rootViewController?.present(host, animated: false)
     case "channel", "player", "player-stats", "player-landscape", "player-controls", "player-controls-landscape", "player-ad", "mini", "emotes", "emotes-scroll", "emotes-scroll-back",
       "emotes-pick-scroll":
       // (With the video stats on: what the picture enhancer is doing shows.)

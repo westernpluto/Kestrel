@@ -186,7 +186,7 @@ struct PlayerVideoArea: View {
       if model.isFast {
         Label("2×", systemImage: "forward.fill")
           .font(.subheadline.weight(.bold)).foregroundColor(.white)
-          .padding(.horizontal, 14).padding(.vertical, 8)
+          .padding(.horizontal, Space.edge).padding(.vertical, Space.small)
           .background(.black.opacity(0.55), in: Capsule())
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
           .padding(.top, controlInsets.top + 10)
@@ -196,7 +196,7 @@ struct PlayerVideoArea: View {
       if let volume = model.volumeShown, !model.isFast {
         Label("\(volume)%", systemImage: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
           .font(.subheadline.weight(.bold)).monospacedDigit().foregroundColor(.white)
-          .padding(.horizontal, 14).padding(.vertical, 8)
+          .padding(.horizontal, Space.edge).padding(.vertical, Space.small)
           .background(.black.opacity(0.55), in: Capsule())
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
           .padding(.top, controlInsets.top + topBarExtra.top + 48)
@@ -295,7 +295,7 @@ struct PlayerVideoArea: View {
       model.skipMutedPart()
       scheduleHide(after: 2)
     } label: {
-      HStack(spacing: 7) {
+      HStack(spacing: Space.small) {
         Image(systemName: "speaker.slash.fill").foregroundColor(.orange)
         Text("Muted · \(Format.duration(Int(max(0, part.upperBound - model.currentPosition).rounded(.up)))) left")
           .foregroundColor(.white.opacity(0.85))
@@ -304,7 +304,7 @@ struct PlayerVideoArea: View {
         Image(systemName: "forward.end.fill").font(.caption2)
       }
       .font(.caption.weight(.semibold))
-      .padding(.horizontal, 12).padding(.vertical, 8)
+      .padding(.horizontal, Space.edge).padding(.vertical, Space.small)
       .background(.black.opacity(0.75), in: Capsule())
       .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
       .contentShape(Capsule())
@@ -321,8 +321,8 @@ struct PlayerVideoArea: View {
         .foregroundColor(.accentTeal)
     }
     .font(.caption.weight(.semibold))
-    .padding(.horizontal, 10).padding(.vertical, 6)
-    .background(.black.opacity(0.7), in: Capsule())
+    .padding(.horizontal, Space.edge).padding(.vertical, Space.small)
+    .background(.black.opacity(0.75), in: Capsule())
   }
 
   /// The stream's thumbnail while it loads, so opening a stream doesn't start on black.
@@ -395,7 +395,7 @@ struct PlayerVideoArea: View {
           .allowsHitTesting(false)
           .transition(.opacity)
       } else if model.isBuffering && !model.isPaused {
-        VStack(spacing: 10) {
+        VStack(spacing: Space.edge) {
           ProgressView().tint(.white).scaleEffect(1.2)
           if model.waitingForStream {
             // The broadcaster's upload dropped out: nothing this end can do but wait (and say so,
@@ -403,7 +403,7 @@ struct PlayerVideoArea: View {
             Text("Waiting for the stream…")
               .font(.caption.weight(.semibold))
               .foregroundColor(.white.opacity(0.85))
-              .padding(.horizontal, 10).padding(.vertical, 5)
+              .padding(.horizontal, Space.edge).padding(.vertical, Space.tight)
               .background(.black.opacity(0.55), in: Capsule())
               .transition(.opacity)
           }
@@ -580,7 +580,7 @@ struct AudioOnlyCard: View {
           .foregroundColor(.accentTeal)
           .symbolRenderingMode(.hierarchical)
         Text("Audio only").font(.headline)
-        HStack(spacing: 6) {
+        HStack(spacing: Space.small) {
           if state == .returning { ProgressView().tint(.white).scaleEffect(0.7) }
           Text(
             state == .chosen
@@ -651,7 +651,6 @@ struct PlayerControls: View {
             transport
           }
         }
-        .padding(.horizontal, 6)
       } else {
         LinearGradient(
           colors: [.black.opacity(0.6), .clear, .clear, .black.opacity(0.72)], startPoint: .top, endPoint: .bottom
@@ -677,7 +676,7 @@ struct PlayerControls: View {
       if let hint {
         Text(hint)
           .font(.footnote.weight(.semibold))
-          .padding(.horizontal, 14).padding(.vertical, 8)
+          .padding(.horizontal, Space.edge).padding(.vertical, Space.small)
           .background(.ultraThinMaterial, in: Capsule())
           .environment(\.colorScheme, .dark)
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -728,7 +727,7 @@ struct PlayerControls: View {
   private var circle: Color { deck ? .white.opacity(0.12) : .black.opacity(0.35) }
 
   private var topBar: some View {
-    HStack(spacing: 2) {
+    HStack(spacing: Space.tight) {
       button("chevron.down", label: landscape ? "Exit full screen" : "Minimize") {
         landscape ? exitFullScreen() : minimize()
       }
@@ -738,10 +737,10 @@ struct PlayerControls: View {
         Button {
           if let channel = model.channel, !channel.login.isEmpty { app.openChannel(channel) }
         } label: {
-          HStack(spacing: 8) {
-            Avatar(url: model.channel?.profileImageURL, size: 30)
+          HStack(spacing: Space.small) {
+            Avatar(url: model.channel?.profileImageURL, size: 32)
               .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 0) {
               Text(model.channel?.name ?? "").font(.subheadline.weight(.bold))
               if !title.isEmpty {
                 Text(title).font(.caption).foregroundColor(.white.opacity(0.75))
@@ -749,8 +748,7 @@ struct PlayerControls: View {
             }
           }
           .lineLimit(1)
-          .padding(.leading, 2)
-          .padding(.vertical, 4)
+          .padding(.vertical, Space.tight)
           .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.96))
@@ -806,7 +804,7 @@ struct PlayerControls: View {
   }
 
   private var bottomRow: some View {
-    HStack(spacing: 4) {
+    HStack(spacing: Space.tight) {
       // As much about the stream as fits beside the buttons (which always fit): when room runs
       // short the ad badge shrinks to its icon, then the time live goes, then the viewer count,
       // then the latency. Nothing is ever squeezed onto a second line.
@@ -818,6 +816,7 @@ struct PlayerControls: View {
         stats(4)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.leading, Space.edge)
       button(model.userMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", label: model.userMuted ? "Unmute" : "Mute", highlighted: model.userMuted) {
         model.toggleMute()
         show(model.userMuted ? "Muted" : "Sound on")
@@ -865,7 +864,7 @@ struct PlayerControls: View {
 
   /// The stream's numbers, from all of them (0) down to just the essentials (4).
   private func stats(_ level: Int) -> some View {
-    HStack(spacing: 10) {
+    HStack(spacing: Space.edge) {
       if model.isLive {
         liveButton(latency: level < 4)
         if !viewersShownElsewhere {
@@ -890,8 +889,8 @@ struct PlayerControls: View {
         .font(.caption.monospacedDigit())
         if model.vodIsRecording {
           Text(level < 2 ? "RECORDING" : "REC").font(.caption2.weight(.heavy))
-            .padding(.horizontal, 5).padding(.vertical, 2)
-            .background(Color.liveRed.opacity(0.85), in: RoundedRectangle(cornerRadius: 4))
+            .padding(.horizontal, 5).padding(.vertical, Space.line)
+            .background(Color.liveRed.opacity(0.85), in: RoundedRectangle(cornerRadius: Corner.badge, style: .continuous))
         }
       }
     }
@@ -925,7 +924,7 @@ struct PlayerControls: View {
           model.seekBroadcast(to: $0)
         }
       )
-      .padding(.horizontal, 4)
+      .padding(.horizontal, Space.edge)
       .transition(.opacity)
     } else if !model.isLive, model.duration > 0 {
       SeekBar(
@@ -945,7 +944,7 @@ struct PlayerControls: View {
           model.seek(to: $0)
         }
       )
-      .padding(.horizontal, 4)
+      .padding(.horizontal, Space.edge)
     }
   }
 
@@ -954,10 +953,10 @@ struct PlayerControls: View {
       model.goLive()
       interacted(3.5)
     } label: {
-      HStack(spacing: 6) {
+      HStack(spacing: Space.small) {
         Text("LIVE").font(.caption.weight(.heavy))
-          .padding(.horizontal, 6).padding(.vertical, 2)
-          .background(atLiveEdge ? Color.liveRed : Color.gray, in: RoundedRectangle(cornerRadius: 4))
+          .padding(.horizontal, 5).padding(.vertical, Space.line)
+          .background(atLiveEdge ? Color.liveRed : Color.gray, in: RoundedRectangle(cornerRadius: Corner.badge, style: .continuous))
         if !showsLatency {
           EmptyView()
         } else if model.isRewinding {
@@ -1064,7 +1063,7 @@ struct PlayerControls: View {
 /// dimmer than the number, tightly spaced.
 struct StatLabelStyle: LabelStyle {
   func makeBody(configuration: Configuration) -> some View {
-    HStack(spacing: 3) {
+    HStack(spacing: Space.tight) {
       configuration.icon.font(.system(size: 10, weight: .bold)).foregroundColor(.white.opacity(0.7))
       configuration.title.foregroundColor(.white.opacity(0.9))
     }
@@ -1317,12 +1316,12 @@ struct SeekPreviewBubble: View {
   var body: some View {
     // The time on top; the chapter (and "muted") under it.
     let parts = label.components(separatedBy: " · ")
-    VStack(spacing: 6) {
+    VStack(spacing: Space.small) {
       if let storyboard, let frame = storyboard.frame(at: time) {
         StoryboardThumbnail(board: storyboard, frame: frame)
           .frame(width: 160, height: 90)
-          .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-          .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Color.white.opacity(0.9), lineWidth: 1.5))
+          .clipShape(RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
+          .overlay(RoundedRectangle(cornerRadius: Corner.picture, style: .continuous).stroke(Color.white.opacity(0.9), lineWidth: 1.5))
       }
       VStack(spacing: 1) {
         Text(parts.first ?? label)
@@ -1334,8 +1333,8 @@ struct SeekPreviewBubble: View {
             .lineLimit(1)
         }
       }
-      .padding(.horizontal, 10).padding(.vertical, 5)
-      .background(Color.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+      .padding(.horizontal, Space.small).padding(.vertical, Space.tight)
+      .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
     }
     .foregroundColor(.white)
     .shadow(color: .black.opacity(0.45), radius: 8, y: 2)
@@ -1409,12 +1408,12 @@ struct StreamInfoBar: View {
   @EnvironmentObject private var app: AppModel
 
   var body: some View {
-    HStack(alignment: .center, spacing: 10) {
+    HStack(alignment: .center, spacing: Space.edge) {
       // The streamer's picture and name open their channel page (the player shrinks).
       Button {
         if let channel = model.channel, !channel.login.isEmpty { app.openChannel(channel) }
       } label: {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: Space.edge) {
           Avatar(url: model.channel?.profileImageURL, size: 40)
           details
         }
@@ -1422,12 +1421,13 @@ struct StreamInfoBar: View {
       }
       .buttonStyle(PressableStyle(scale: 0.97))
       .accessibilityHint("Opens the channel")
-      Spacer(minLength: 4)
+      Spacer(minLength: 0)
       if let channel = model.channel, !channel.id.isEmpty {
-        FollowButton(channel: channel)
+        // (The heart itself in line with the video's buttons over it: its 44 points reach past the edge.)
+        FollowButton(channel: channel).padding(.horizontal, -Space.small)
       }
     }
-    .padding(.horizontal, 12)
+    .padding(.horizontal, Space.edge)
     // (The bar's height is fixed: at the largest text sizes its two lines ran out over the video.)
     .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     .frame(maxHeight: .infinity)
@@ -1442,9 +1442,9 @@ struct StreamInfoBar: View {
     if !showsTitle || (model.isLive && model.stream == nil && model.phase == .offline) {
       Text(model.channel?.name ?? "").font(.headline).foregroundColor(.white).lineLimit(1)
     } else {
-      VStack(alignment: .leading, spacing: 2) {
+      VStack(alignment: .leading, spacing: Space.line) {
         Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
-        HStack(spacing: 4) {
+        HStack(spacing: Space.tight) {
           Text(model.channel?.name ?? "").font(.footnote.weight(.semibold)).foregroundColor(.white.opacity(0.85))
           if case .video(let video) = target {
             if let category = video.categoryName {
@@ -1497,15 +1497,15 @@ struct StreamDetailsPanel: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 14) {
+      VStack(alignment: .leading, spacing: Space.edge) {
         Text(title)
           .font(.title3.weight(.semibold))
           .foregroundColor(.white)
           .fixedSize(horizontal: false, vertical: true)
-        WrapLayout(spacing: 18, lineSpacing: 8) { facts }
+        WrapLayout(spacing: Space.gap, lineSpacing: Space.small) { facts }
           .font(.subheadline)
         if !tags.isEmpty {
-          WrapLayout(spacing: 6, lineSpacing: 6) {
+          WrapLayout(spacing: Space.small, lineSpacing: Space.small) {
             ForEach(tags, id: \.self) { TagChip(text: $0) }
           }
         }
@@ -1518,13 +1518,13 @@ struct StreamDetailsPanel: View {
             .padding(.top, 4)
         }
       }
-      .padding(.horizontal, 16)
-      .padding(.top, 6)
-      .padding(.bottom, 16)
+      .padding(.horizontal, Space.edge)
+      .padding(.top, Space.edge)
+      .padding(.bottom, Space.gap)
       .frame(maxWidth: .infinity, alignment: .leading)
     }
     .scrollIndicators(.hidden)
-    .overlay(alignment: .top) { Divider().overlay(Color.white.opacity(0.08)) }
+    .overlay(alignment: .top) { Divider().overlay(Color.hairline) }
   }
 
   @ViewBuilder
@@ -1591,11 +1591,11 @@ private struct MoreInCategory: View {
 
   var body: some View {
     let others = streams.filter { $0.channel.id != watching }.prefix(12)
-    VStack(alignment: .leading, spacing: 10) {
+    VStack(alignment: .leading, spacing: Space.small) {
       if !others.isEmpty {
         Text("More in \(category.name)").font(.headline).foregroundColor(.white).lineLimit(1)
           .accessibilityAddTraits(.isHeader)
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 14, alignment: .top)], alignment: .leading, spacing: 16) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: Space.edge, alignment: .top)], alignment: .leading, spacing: Space.gap) {
           ForEach(Array(others)) { StreamCard(stream: $0, showChannel: true, showCategory: false) }
         }
       }
@@ -1620,11 +1620,11 @@ private struct MoreVideos: View {
 
   var body: some View {
     let others = videos.filter { $0.id != watching }.prefix(12)
-    VStack(alignment: .leading, spacing: 10) {
+    VStack(alignment: .leading, spacing: Space.small) {
       if !others.isEmpty {
         Text("More from \(owner.name)").font(.headline).foregroundColor(.white).lineLimit(1)
           .accessibilityAddTraits(.isHeader)
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 14, alignment: .top)], alignment: .leading, spacing: 16) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: Space.edge, alignment: .top)], alignment: .leading, spacing: Space.gap) {
           ForEach(Array(others)) { VideoRow(video: $0, card: true) }
         }
       }
@@ -1948,7 +1948,7 @@ struct AdCover: View {
     ZStack {
       Color.black.opacity(over ? 1 : 0.55)
       TimelineView(.periodic(from: .now, by: 1)) { context in
-        VStack(spacing: 5) {
+        VStack(spacing: Space.tight) {
           Text(state == .searching ? "Twitch is showing an ad" : "Waiting out Twitch's ad")
             .font(.subheadline.weight(.semibold))
           Text(detail(at: context.date))

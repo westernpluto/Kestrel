@@ -3,6 +3,7 @@ import SwiftUI
 /// Live channels and categories, side by side: swipe between them or use the switch on top.
 struct BrowseView: View {
   enum Mode: String, CaseIterable, Hashable { case live = "Live", categories = "Categories" }
+  @State private var margins = PageMargins()
   @State private var mode: Mode = .live
   @StateObject private var streams = Paginator<LiveStream> { cursor in
     let filter = StreamFilter.shared.snapshot
@@ -27,6 +28,9 @@ struct BrowseView: View {
       .tag(Mode.categories)
     }
     .tabViewStyle(.page(indexDisplayMode: .never))
+    // (Inside a pager iOS gives its pages a small phone's margins, whatever the screen: read out here.)
+    .environment(\.outerMargins, margins)
+    .background(PageMarginProbe(margins: $margins).ignoresSafeArea())
     // (A paged TabView cuts its pages off at the safe area: the feed ended in a hard edge above the
     // tab bar and under the buttons at the top, where every other list runs on underneath them.)
     .ignoresSafeArea(.container, edges: .vertical)
@@ -99,24 +103,46 @@ struct StreamRows: View {
 /// screen (an even number, so iPhone Duo's fold falls between them).
 struct CategoryRows: View {
   @ObservedObject var paginator: Paginator<Category>
+
+  var body: some View {
+    CategoryGrid(items: paginator.items) { paginator.loadMoreIfNeeded(current: $0) }
+    if paginator.isLoading {
+      ProgressView().frame(maxWidth: .infinity).padding().feedRow()
+    } else if paginator.cutShort {
+      ListEnd(message: "Twitch only lists its top \(paginator.items.count) categories. Search finds the others.").feedRow()
+    }
+    if let error = paginator.error, paginator.items.isEmpty {
+      ErrorBanner(message: error) { Task { await paginator.refresh() } }.feedRow()
+    }
+  }
+}
+
+/// Categories side by side, a line of them to a list row (Browse's, and Search's before anything's typed).
+struct CategoryGrid: View {
+  let items: [Category]
+  /// Only as many as fill their lines (where there's no more to come, and nothing says how many there are).
+  var wholeLines = false
+  /// The last of a line came on screen (to load more).
+  var reached: (Category) -> Void = { _ in }
   @EnvironmentObject private var app: AppModel
   @Environment(\.feedWidth) private var width
   @Environment(\.dynamicTypeSize) private var typeSize
 
   private var columns: Int {
-    // (Two at the largest text sizes: in three, a name was a few letters.)
-    width >= 600 ? FeedGrid.columns(width, tile: 140) : typeSize.isAccessibilitySize ? 2 : 3
+    // (An even number on a wide screen, so iPhone Duo's fold falls between them. Two at the largest text
+    // sizes: in three, a name was a few letters.)
+    width >= 600 ? FeedGrid.columns(width, tile: 124) : typeSize.isAccessibilitySize ? 2 : 3
   }
 
   var body: some View {
     let columns = self.columns
-    let rows = stride(from: 0, to: paginator.items.count, by: columns).map {
-      Array(paginator.items[$0..<min($0 + columns, paginator.items.count)])
-    }
+    let items = wholeLines && self.items.count > columns ? Array(self.items.prefix(self.items.count / columns * columns)) : self.items
+    let rows = stride(from: 0, to: items.count, by: columns).map { Array(items[$0..<min($0 + columns, items.count)]) }
     ForEach(rows, id: \.first?.id) { row in
-      HStack(alignment: .top, spacing: 12) {
+      HStack(alignment: .top, spacing: Space.edge) {
         ForEach(row) { category in
           Button {
+            Keyboard.dismiss()
             app.push(.category(category))
           } label: {
             CategoryTile(category: category)
@@ -127,16 +153,8 @@ struct CategoryRows: View {
         // Keep the last row's tiles the same width as the others.
         ForEach(0..<(columns - row.count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity) }
       }
-      .feedRow(top: 8, bottom: 8)
-      .onAppear { if let last = row.last { paginator.loadMoreIfNeeded(current: last) } }
-    }
-    if paginator.isLoading {
-      ProgressView().frame(maxWidth: .infinity).padding().feedRow()
-    } else if paginator.cutShort {
-      ListEnd(message: "Twitch only lists its top \(paginator.items.count) categories. Search finds the others.").feedRow()
-    }
-    if let error = paginator.error, paginator.items.isEmpty {
-      ErrorBanner(message: error) { Task { await paginator.refresh() } }.feedRow()
+      .feedRow()
+      .onAppear { if let last = row.last { reached(last) } }
     }
   }
 }
@@ -161,11 +179,11 @@ struct CategoryView: View {
 
   var body: some View {
     FeedList(refresh: { [streams] in await streams.refresh() }) {
-      HStack(spacing: 14) {
+      HStack(spacing: Space.edge) {
         RemoteImage(url: TwitchAPI.image(category.boxArtURL, width: 285, height: 380))
           .frame(width: 72, height: 96)
-          .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        VStack(alignment: .leading, spacing: 4) {
+          .clipShape(RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
+        VStack(alignment: .leading, spacing: Space.line) {
           Text(category.name).font(.title2.weight(.bold)).lineLimit(3)
           if category.viewers > 0 {
             Text("\(Format.viewers(category.viewers)) watching").font(.subheadline).foregroundColor(.secondary)
@@ -175,7 +193,7 @@ struct CategoryView: View {
       }
       .accessibilityElement(children: .combine)
       .accessibilityAddTraits(.isHeader)
-      .feedRow(top: 4, bottom: 12)
+      .feedRow(top: Space.tight)
       .onAppear { pastHeader = false }
       .onDisappear { pastHeader = true }
       StreamRows(paginator: streams, showCategory: false)
@@ -394,59 +412,27 @@ struct SearchView: View {
   @EnvironmentObject private var app: AppModel
   /// Removing streamers from Recent: each picture shows a ✕, and a tap takes it off.
   @State private var editingRecent = false
-  @State private var width: CGFloat = 0
-  @Environment(\.dynamicTypeSize) private var typeSize
-
-  /// (An even number on a wide screen, so iPhone Duo's fold falls between them.)
-  private var categoryColumns: [GridItem] {
-    let count = width >= 600 ? FeedGrid.columns(width, tile: 124) : typeSize.isAccessibilitySize ? 2 : 3
-    return Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: count)
-  }
 
   var body: some View {
-    List {
+    // (The same rows as every other list: in grouped cards, streams looked one way here and another everywhere
+    // else, and the cards' own insets took a sixth of a phone's width.)
+    FeedList(refresh: { [model] in await model.refresh() }) {
       if model.query.isEmpty {
         if !model.recent.isEmpty { recentRow }
         if !model.top.isEmpty {
-          Section {
-            LazyVGrid(columns: categoryColumns, spacing: 16) {
-              ForEach(model.top) { category in
-                Button {
-                  Keyboard.dismiss()
-                  app.push(.category(category))
-                } label: {
-                  CategoryTile(category: category)
-                }
-                .buttonStyle(PressableStyle(scale: 0.96))
-              }
-            }
-            // (Clear of the section's round corners: they cut into the first tiles'.)
-            .listRowInsets(EdgeInsets(top: 10, leading: 3, bottom: 10, trailing: 3))
-            .listRowBackground(Color.clear)
-          } header: {
-            Text("Popular categories").font(.headline)
-          }
+          FeedHeader(title: "Popular categories", first: model.recent.isEmpty)
+          CategoryGrid(items: model.top, wholeLines: true)
         } else if let error = model.topError {
-          ErrorBanner(message: error) { Task { await model.loadTop(force: true) } }
+          ErrorBanner(message: error) { Task { await model.loadTop(force: true) } }.feedRow()
         } else {
-          ProgressView().frame(maxWidth: .infinity).padding(.vertical, 30).listRowBackground(Color.clear)
+          ProgressView().frame(maxWidth: .infinity).padding(Space.section).feedRow()
         }
       } else {
         results
       }
-      Section { MiniPlayerSpacer() }
     }
-    .listStyle(.insetGrouped)
-    .blackPage()
-    .environment(\.defaultMinListRowHeight, 1)
-    .background(
-      GeometryReader { proxy in
-        Color.clear.onAppear { width = proxy.size.width }.onChange(of: proxy.size.width) { width = $0 }
-      }
-    )
     // Scrolling puts the search keyboard away (a tap on a result opens it straight away).
     .scrollDismissesKeyboard(.immediately)
-    .refreshable { [model] in await detachedRefresh { await model.refresh() } }
     .task { await model.loadTop() }
     .onAppear { model.refreshIfStale() }
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
@@ -458,29 +444,17 @@ struct SearchView: View {
     .onChange(of: model.text) { _ in model.search() }
     .onReceive(NotificationCenter.default.publisher(for: ScreenTour.searchFor)) { note in model.text = note.object as? String ?? "" }
     .onSubmit(of: .search) { model.search(debounce: false) }
-    .navigationTitle("Search")
+    .sectionTitle("Search")
   }
 
   // MARK: Before typing
 
   /// Streamers looked up before, as a row of pictures. Edit (or holding one) puts a ✕ on each, and
   /// a tap then takes just that one off.
+  @ViewBuilder
   private var recentRow: some View {
-    Section {
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(alignment: .top, spacing: 14) {
-          ForEach(model.recent) { recent in
-            recentAvatar(recent)
-          }
-        }
-        .padding(.vertical, 6)
-        .padding(.top, editingRecent ? 4 : 0)
-      }
-      .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
-    } header: {
-      HStack(spacing: 16) {
-        Text("Recent").font(.headline)
-        Spacer()
+    FeedHeader(title: "Recent", first: true) {
+      HStack(spacing: Space.gap) {
         if editingRecent {
           Button("Clear all", role: .destructive) {
             withAnimation(.easeOut(duration: 0.2)) {
@@ -493,15 +467,23 @@ struct SearchView: View {
         Button(editingRecent ? "Done" : "Edit") {
           withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { editingRecent.toggle() }
         }
+        .foregroundColor(.accentTeal)
       }
-      .font(.footnote.weight(.semibold))
-      .textCase(nil)
+      .font(.subheadline.weight(.semibold))
+      // (Plain: in a list, a tap anywhere on the row pressed every button in it.)
+      .buttonStyle(.plain)
+    }
+    FeedStrip(spacing: Space.small, overhang: Self.recentOverhang) {
+      ForEach(model.recent) { recent in recentAvatar(recent) }
     }
   }
 
+  /// A name can be wider than its picture: the pictures, not the names' room, line up with the page's edge.
+  private static let recentOverhang: CGFloat = 6
+
   private func recentAvatar(_ recent: RecentChannel) -> some View {
-    VStack(spacing: 5) {
-      Avatar(url: recent.image, size: 52)
+    VStack(spacing: Space.tight) {
+      Avatar(url: recent.image, size: 56)
         .overlay(alignment: .topTrailing) {
           if editingRecent {
             Image(systemName: "xmark.circle.fill")
@@ -515,7 +497,7 @@ struct SearchView: View {
         }
         .scaleEffect(editingRecent ? 0.92 : 1)
       Text(recent.name).font(.caption2.weight(.medium)).foregroundColor(.primary).lineLimit(1)
-        .frame(width: 64)
+        .frame(width: 56 + 2 * Self.recentOverhang)
     }
     .contentShape(Rectangle())
     // Just this picture reacts (a link here lit up the whole row).
@@ -547,103 +529,65 @@ struct SearchView: View {
   @ViewBuilder
   private var results: some View {
     if !model.channels.isEmpty {
-      Section("Channels") {
-        ForEach(model.channels.prefix(8)) { result in
-          // A plain button, not a link with a tap watcher added: that pair often swallowed the
-          // tap in a list.
-          Button {
-            model.remember(result.channel)
-            Keyboard.dismiss()
-            app.push(.channel(result.channel))
-          } label: {
-            HStack(spacing: 8) {
-              ChannelRow(
-                channel: result.channel,
-                subtitle: result.followers.map { "\(Format.viewers($0)) followers" },
-                liveViewers: result.liveViewers)
-              Image(systemName: "chevron.right")
-                .font(.footnote.weight(.semibold))
-                .foregroundColor(Color(white: 0.4))
+      FeedHeader(title: "Channels", first: true)
+      AdaptiveFeed(items: Array(model.channels.prefix(8))) { result in
+        // A plain button, not a link with a tap watcher added: that pair often swallowed the
+        // tap in a list.
+        Button {
+          model.remember(result.channel)
+          Keyboard.dismiss()
+          app.push(.channel(result.channel))
+        } label: {
+          ChannelRow(
+            channel: result.channel,
+            subtitle: result.followers.map { "\(Format.viewers($0)) followers" },
+            liveViewers: result.liveViewers)
+        }
+        .buttonStyle(PressableStyle(scale: 0.98))
+        .swipeActions {
+          if result.liveViewers != nil {
+            Button("Watch") {
+              model.remember(result.channel)
+              app.playing = .live(result.channel)
             }
-            .foregroundColor(.primary)
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(PressableStyle(scale: 0.98))
-          .swipeActions {
-            if result.liveViewers != nil {
-              Button("Watch") {
-                model.remember(result.channel)
-                app.playing = .live(result.channel)
-              }
-              .tint(.accentTeal)
-            }
+            .tint(.accentTeal)
           }
         }
       }
     }
     if !model.streams.isEmpty {
-      Section("Live streams") {
-        ForEach(model.streams) { stream in liveRow(stream) }
-      }
-    }
-    if !model.categories.isEmpty {
-      Section("Categories") {
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 12) {
-            ForEach(model.categories) { category in
-              NavigationLink(value: Route.category(category)) { CategoryTile(category: category).frame(width: 96) }
-                .buttonStyle(.plain)
-            }
-          }
-          .padding(.vertical, 4)
+      FeedHeader(title: "Live streams", first: model.channels.isEmpty)
+      AdaptiveFeed(items: model.streams) { stream in
+        StreamTile(stream: stream) {
+          model.remember(stream.channel)
+          Keyboard.dismiss()
         }
       }
     }
-    if let error = model.error { ErrorBanner(message: error) { model.search() } }
+    if !model.categories.isEmpty {
+      FeedHeader(title: "Categories", first: model.channels.isEmpty && model.streams.isEmpty)
+      FeedStrip(spacing: Space.edge) {
+        ForEach(model.categories) { category in
+          Button {
+            Keyboard.dismiss()
+            app.push(.category(category))
+          } label: {
+            CategoryTile(category: category).frame(width: 104)
+          }
+          .buttonStyle(PressableStyle(scale: 0.96))
+        }
+      }
+    }
+    if let error = model.error { ErrorBanner(message: error) { model.search() }.feedRow() }
     if model.query.count >= 2, !model.isLoading, model.channels.isEmpty, model.streams.isEmpty, model.categories.isEmpty,
       model.error == nil
     {
       EmptyState(systemImage: "magnifyingglass", title: "No results", message: "Try a streamer's name, a word from a title, or a tag.")
+        .feedRow()
     }
     if model.isLoading, model.channels.isEmpty, model.streams.isEmpty {
-      ProgressView().frame(maxWidth: .infinity).padding(.vertical, 20).listRowBackground(Color.clear)
+      ProgressView().frame(maxWidth: .infinity).padding(Space.section).feedRow()
     }
-  }
-
-  /// A live stream, compactly: who, what, and how many are watching. Tap to watch; hold for more.
-  private func liveRow(_ stream: LiveStream) -> some View {
-    HoldMenuTile(cornerRadius: 8, menu: { StreamMenu.make(stream) }) { liveRowContent(stream) }
-  }
-
-  private func liveRowContent(_ stream: LiveStream) -> some View {
-    Button {
-      model.remember(stream.channel)
-      Keyboard.dismiss()
-      app.playing = .live(stream.channel)
-    } label: {
-      HStack(spacing: 12) {
-        Avatar(url: stream.channel.profileImageURL, size: 40)
-          .overlay(alignment: .bottomTrailing) {
-            Circle().fill(Color.liveRed).frame(width: 11, height: 11).overlay(Circle().stroke(.black, lineWidth: 2))
-          }
-        VStack(alignment: .leading, spacing: 2) {
-          HStack(spacing: 6) {
-            Text(stream.channel.name).font(.subheadline.weight(.semibold)).foregroundColor(.primary)
-            Spacer(minLength: 4)
-            Text(Format.viewers(stream.viewers)).font(.caption.monospacedDigit()).foregroundColor(.secondary)
-          }
-          .lineLimit(1)
-          if !stream.title.isEmpty {
-            Text(stream.title).font(.caption).foregroundColor(.secondary).lineLimit(1)
-          }
-          if let category = stream.category {
-            Text(category.name).font(.caption2).foregroundColor(.accentTeal).lineLimit(1)
-          }
-        }
-      }
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(PressableStyle(scale: 0.98, onPress: { KestrelController.warm(stream.channel.login) }))
   }
 }
 
@@ -836,7 +780,7 @@ struct FollowingView: View {
 
   var body: some View {
     FeedList(refresh: { [store] in await store.refresh(force: true) }) {
-      if account.session == nil { signInCard.feedRow(top: 8) }
+      if account.session == nil { signInCard.feedRow(top: Space.tight) }
       RecordingsFeedRow()
       if let error = store.error {
         ErrorBanner(message: error) { Task { await store.refresh() } }.feedRow()
@@ -849,44 +793,41 @@ struct FollowingView: View {
             : "None of your channels is live right now."
         )
         .font(.subheadline).foregroundColor(.secondary)
-        .feedRow(top: 8, bottom: 4)
+        .feedRow(top: Space.tight, bottom: Space.tight)
         PopularRows(limit: store.offline.isEmpty ? 20 : 4)
       }
       if !store.live.isEmpty {
-        HStack {
-          header("Live", count: store.live.count)
-          Spacer()
+        FeedHeader(title: "Live", count: store.live.count, first: true) {
           if store.live.count > 1 {
             // Several at once (see Multiview).
             Button {
               app.openMultiview([])
             } label: {
-              Label("Multi-view", systemImage: "rectangle.split.2x2")
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(Color.white.opacity(0.08), in: Capsule())
+              // (Not a Label: in a list it sets its icon apart, in a column of its own.)
+              HStack(spacing: Space.small) {
+                Image(systemName: "rectangle.split.2x2").foregroundColor(.accentTeal)
+                Text("Multi-view")
+              }
+              .font(.subheadline.weight(.semibold))
+              .padding(.horizontal, Space.edge)
+              .frame(minHeight: 32)
+              .background(Color.field, in: Capsule())
             }
             .buttonStyle(PressableStyle())
           }
         }
-        .feedRow(top: 10, bottom: 4)
         AdaptiveFeed(items: store.live) { stream in StreamTile(stream: stream) }
       }
       if !store.offline.isEmpty {
-        Button {
-          withAnimation(.easeInOut(duration: 0.25)) { showOffline.toggle() }
-        } label: {
-          HStack {
-            header("Offline", count: store.offline.count)
-            Spacer()
-            Image(systemName: "chevron.down").rotationEffect(.degrees(showOffline ? 0 : -90)).foregroundColor(.secondary)
-          }
-          .contentShape(Rectangle())
+        FeedHeader(
+          title: "Offline", count: store.offline.count,
+          action: { withAnimation(.easeInOut(duration: 0.25)) { showOffline.toggle() } }
+        ) {
+          Image(systemName: "chevron.down").font(.footnote.weight(.semibold))
+            .rotationEffect(.degrees(showOffline ? 0 : -90)).foregroundColor(.secondary)
         }
-        .buttonStyle(.plain)
-        .feedRow(top: 14, bottom: 4)
         if showOffline {
-          AdaptiveFeed(items: store.offline, rowPadding: 5) { entry in
+          AdaptiveFeed(items: store.offline) { entry in
             Button {
               app.push(.channel(entry.channel))
             } label: {
@@ -898,10 +839,10 @@ struct FollowingView: View {
         }
       }
       if store.isLoading && !store.loaded {
-        ProgressView().frame(maxWidth: .infinity).padding(40).feedRow()
+        ProgressView().frame(maxWidth: .infinity).padding(Space.section).feedRow()
       }
     }
-    .navigationTitle("Following")
+    .sectionTitle("Following")
     // (Again when the account or the hearted channels change, or the list is a minute old: each
     // visit to the tab fetched every follow again.)
     .task(id: refreshKey) { await store.refresh(for: refreshKey) }
@@ -913,28 +854,21 @@ struct FollowingView: View {
     (account.session?.login ?? "-") + "|" + favorites.channels.map(\.id).joined(separator: ",")
   }
 
-  private func header(_ title: String, count: Int) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 6) {
-      Text(title).font(.title3.weight(.bold))
-      Text("\(count)").font(.subheadline.weight(.semibold)).foregroundColor(.secondary)
-    }
-  }
-
   private var signInCard: some View {
     Button {
       showLogin = true
     } label: {
-      HStack(spacing: 12) {
-        Image(systemName: "person.crop.circle.badge.plus").font(.title2).foregroundColor(.accentTeal)
-        VStack(alignment: .leading, spacing: 2) {
+      HStack(spacing: Space.edge) {
+        Image(systemName: "person.crop.circle.badge.plus").font(.title2).foregroundColor(.accentTeal).frame(width: 32)
+        VStack(alignment: .leading, spacing: Space.line) {
           Text("Sign in with Twitch").font(.subheadline.weight(.semibold)).foregroundColor(.primary)
           Text("See who you follow and chat as yourself").font(.footnote).foregroundColor(.secondary)
         }
         Spacer()
-        Image(systemName: "chevron.right").foregroundColor(.secondary)
+        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(.secondary)
       }
-      .padding(14)
-      .background(Color.card, in: RoundedRectangle(cornerRadius: 12))
+      .padding(Space.edge)
+      .background(Color.card, in: RoundedRectangle(cornerRadius: Corner.card, style: .continuous))
     }
     .buttonStyle(.plain)
   }
@@ -946,15 +880,14 @@ private struct PopularRows: View {
   @StateObject private var streams = Paginator<LiveStream> { try await TwitchAPI.shared.topStreams(after: $0) }
 
   var body: some View {
-    Text("Popular right now").font(.title3.weight(.bold)).accessibilityAddTraits(.isHeader)
-      .feedRow(top: 14, bottom: 4)
+    FeedHeader(title: "Popular right now")
       .task { if streams.items.isEmpty { await streams.refresh() } }
     AdaptiveFeed(items: Array(streams.items.prefix(limit))) { StreamTile(stream: $0) }
     if streams.items.isEmpty {
       if let error = streams.error {
         ErrorBanner(message: error) { Task { await streams.refresh() } }.feedRow()
       } else {
-        ProgressView().frame(maxWidth: .infinity).padding(30).feedRow()
+        ProgressView().frame(maxWidth: .infinity).padding(Space.section).feedRow()
       }
     }
   }
@@ -969,18 +902,18 @@ private struct RecordingsFeedRow: View {
   @ObservedObject private var auto = AutoRecorder.shared
 
   var body: some View {
-    if !recordings.recordings.isEmpty || !auto.rules.isEmpty { row.feedRow(top: 8, bottom: 2) }
+    if !recordings.recordings.isEmpty || !auto.rules.isEmpty { row.feedRow(top: Space.tight) }
   }
 
   private var row: some View {
     Button {
       app.push(.recordings)
     } label: {
-      HStack(spacing: 10) {
+      HStack(spacing: Space.edge) {
         Image(systemName: recordings.active.isEmpty ? "film.stack" : "record.circle.fill")
           .font(.title3)
           .foregroundColor(recordings.active.isEmpty ? .accentTeal : .liveRed)
-          .frame(width: 28)
+          .frame(width: 32)
         Text("Recordings").font(.headline)
         // (Broadcasts, as the list shows them: a recording started again, after Kestrel was closed
         // or by hand, is another piece of the same one, not another recording.)
@@ -991,9 +924,8 @@ private struct RecordingsFeedRow: View {
         Spacer()
         Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundColor(.secondary)
       }
-      .padding(.horizontal, 14)
-      .padding(.vertical, 12)
-      .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .padding(Space.edge)
+      .background(Color.card, in: RoundedRectangle(cornerRadius: Corner.card, style: .continuous))
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -1077,7 +1009,7 @@ struct StreamFilterMenu: View {
 
   var body: some View {
     switch part {
-    case .both: HStack(spacing: 14) { sortMenu; languageMenu }
+    case .both: HStack(spacing: Space.edge) { sortMenu; languageMenu }
     case .sort: sortMenu
     case .languages: languageMenu
     }

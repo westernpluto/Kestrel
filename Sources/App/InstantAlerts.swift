@@ -528,8 +528,7 @@ struct InstantAlertsView: View {
       }
       Section { MiniPlayerSpacer() }
     }
-    .environment(\.defaultMinListRowHeight, 1)
-    .blackPage()
+    .settingsPage()
     .navigationTitle("Instant alerts")
     .navigationBarTitleDisplayMode(.inline)
     .confirmationDialog("Remove the relay from Cloudflare?", isPresented: $confirmOff, titleVisibility: .visible) {

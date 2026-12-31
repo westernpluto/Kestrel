@@ -10,137 +10,37 @@ struct SettingsView: View {
   @State private var confirmReset = false
   @State private var resetting = false
 
+  @State private var width: CGFloat = 0
+
   var body: some View {
-    Form {
-      Section {
-        if let session = account.session {
-          HStack(spacing: 12) {
-            Image(systemName: "person.crop.circle.fill").font(.system(size: 34)).foregroundColor(.accentTeal)
-            VStack(alignment: .leading, spacing: 2) {
-              Text(session.login).font(.body.weight(.semibold))
-              Text(turboText).font(.footnote).foregroundColor(.secondary)
-            }
-          }
-          Button("Sign out", role: .destructive) { confirmSignOut = true }
-        } else {
-          Button {
-            showLogin = true
-          } label: {
-            Label("Sign in with Twitch", systemImage: "person.crop.circle.badge.plus")
-          }
+    // Side by side where the window's wide enough (an iPad held sideways, a Mac): in one column half of them
+    // were out of sight with the window half empty, and a switch was a long way from its name.
+    Group {
+      if width >= 1600 {
+        columns {
+          column { signedIn; live }
+          column { picture; leaving; past }
+          column { pages; trouble }
         }
-      } header: {
-        Text("Twitch account")
-      } footer: {
-        if account.session == nil {
-          Text("Sign in to chat as yourself and see who you follow. Your login stays on this \(Mac.deviceName) and only goes to Twitch.")
+      } else if width >= 1000 {
+        columns {
+          column { signedIn; live; picture }
+          column { leaving; past; pages; trouble }
         }
+      } else {
+        Form {
+          signedIn; live; picture; leaving; past; pages; trouble
+          Section { MiniPlayerSpacer() }
+        }
+        .settingsPage()
       }
-
-      Section {
-        NavigationLink {
-          AdBlockingView()
-        } label: {
-          SettingsRow(title: "Ads", systemImage: "hand.raised.fill", color: .red, value: settings.adBlocking.shortTitle)
-        }
-        Picker(selection: $settings.smoothLive) {
-          Text("Lowest").tag(false)
-          Text("Smooth").tag(true)
-        } label: {
-          SettingsRow(title: "Live delay", systemImage: "stopwatch.fill", color: .accentTeal)
-        }
-        Picker(selection: $settings.raidMode) {
-          ForEach(RaidMode.allCases) { mode in Text(mode.title).tag(mode) }
-        } label: {
-          SettingsRow(title: "Raids", systemImage: "person.3.fill", color: .purple)
-        }
-        Stepper(value: $settings.chatFontSize, in: 12...22, step: 1) {
-          SettingsRow(title: "Chat text", systemImage: "textformat.size", color: .green, value: "\(Int(settings.chatFontSize)) pt")
-        }
-      } header: {
-        Text("Live streams")
-      } footer: {
-        Text("Lowest is about a second behind live. Smooth is about two, for shaky connections.")
-      }
-
-      Section {
-        Toggle("Sharpen the picture", isOn: $settings.enhancePicture)
-        Toggle("Even out loud and quiet", isOn: $settings.audioCompressor)
-      } header: {
-        Text("Picture and sound")
-      } footer: {
-        Text("Sharpening cleans up low qualities shown big, for a little more battery.")
-      }
-
-      Section {
-        Toggle("Keep playing in the background", isOn: $settings.backgroundAudio)
-        Toggle("Buttons in Picture in Picture", isOn: $settings.pipControls)
-        Toggle("All of multi-view in Picture in Picture", isOn: $settings.multiviewPiPAll).disabled(!settings.pipControls)
-      } header: {
-        Text("When you leave the app")
-      } footer: {
-        Text("With the phone locked, only the sound comes in, which saves data. Without its buttons, a stream comes back from Picture in Picture with no moment of black.")
-      }
-
-      Section {
-        Toggle("Play muted parts when possible", isOn: $settings.unmuteVODs)
-        Toggle("Skip parts without sound", isOn: $settings.skipMutedParts)
-      } header: {
-        Text("Past broadcasts")
-      } footer: {
-        Text("Twitch mutes copyrighted music but keeps the original sound for a day or two.")
-      }
-
-      Section {
-        NavigationLink {
-          NotificationSettingsView()
-        } label: {
-          SettingsRow(title: "Notifications", systemImage: "bell.badge.fill", color: .orange,
-            value: notifier.enabled || instantAlerts.active ? "On" : "Off")
-        }
-        NavigationLink {
-          RecordingsView()
-        } label: {
-          SettingsRow(title: "Recordings", systemImage: "record.circle", color: .pink)
-        }
-        NavigationLink {
-          DropsView()
-        } label: {
-          SettingsRow(title: "Drops & channel points", systemImage: "gift.fill", color: .purple)
-        }
-      }
-
-      Section {
-        NavigationLink {
-          ActivityLogView()
-        } label: {
-          SettingsRow(title: "Activity log", systemImage: "list.bullet.rectangle", color: .gray)
-        }
-        Toggle("Statistics over the video", isOn: $settings.showVideoStats)
-        Picker("Player", selection: $settings.kestrelPlayer) {
-          Text("Kestrel").tag(true)
-          Text("Apple").tag(false)
-        }
-        Button(role: .destructive) {
-          confirmReset = true
-        } label: {
-          if resetting {
-            HStack { ProgressView(); Text("Erasing…") }
-          } else {
-            Text("Reset Kestrel")
-          }
-        }
-        .disabled(resetting)
-      } header: {
-        Text("If something's wrong")
-      } footer: {
-        Text("Apple's player is several seconds further behind live, for a stream that misbehaves in Kestrel's. Reset erases everything stored on this \(Mac.deviceName): your login, follows added in Kestrel, watch progress, history, settings, recordings and downloaded videos.\n\nKestrel \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
-      }
-      Section { MiniPlayerSpacer() }
     }
-    .environment(\.defaultMinListRowHeight, 1)
-    .blackPage()
-    .navigationTitle("Settings")
+    .background(
+      GeometryReader { proxy in
+        Color.clear.onAppear { width = proxy.size.width }.onChange(of: proxy.size.width) { width = $0 }
+      }
+    )
+    .sectionTitle("Settings")
     .sheet(isPresented: $showLogin) { TwitchLoginView() }
     .confirmationDialog("Erase everything and start fresh?", isPresented: $confirmReset, titleVisibility: .visible) {
       Button("Erase and close Kestrel", role: .destructive) {
@@ -157,6 +57,169 @@ struct SettingsView: View {
     }
     .confirmationDialog("Sign out of Twitch?", isPresented: $confirmSignOut, titleVisibility: .visible) {
       Button("Sign out", role: .destructive) { account.signOut() }
+    }
+  }
+
+  private func columns<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    // (Each column brings half the gap: with no margin of their own, iOS squares the cards' corners off.)
+    HStack(spacing: 0, content: content).padding(.horizontal, 20 - Space.gap / 2).background(Color.black.ignoresSafeArea())
+  }
+
+  private func column<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    Form {
+      content()
+      Section { MiniPlayerSpacer() }
+    }
+    .settingsPage(column: true)
+  }
+
+  @ViewBuilder
+  private var signedIn: some View {
+    Section {
+      if let session = account.session {
+        HStack(spacing: Space.edge) {
+          Image(systemName: "person.crop.circle.fill").font(.system(size: SettingsRow.icon)).foregroundColor(.accentTeal)
+            .frame(width: SettingsRow.icon)
+          VStack(alignment: .leading, spacing: Space.line) {
+            Text(session.login).font(.body.weight(.semibold))
+            Text(turboText).font(.footnote).foregroundColor(.secondary)
+          }
+        }
+        Button { confirmSignOut = true } label: {
+          SettingsRow(title: "Sign out", systemImage: "rectangle.portrait.and.arrow.right", color: .red)
+        }
+      } else {
+        Button {
+          showLogin = true
+        } label: {
+          SettingsRow(title: "Sign in with Twitch", systemImage: "person.fill", color: .accentTeal)
+        }
+      }
+    } header: {
+      Text("Twitch account")
+    } footer: {
+      if account.session == nil {
+        Text("Sign in to chat as yourself and see who you follow. Your login stays on this \(Mac.deviceName) and only goes to Twitch.")
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var live: some View {
+    Section {
+      NavigationLink {
+        AdBlockingView()
+      } label: {
+        SettingsRow(title: "Ads", systemImage: "hand.raised.fill", color: .red, value: settings.adBlocking.shortTitle)
+      }
+      Picker(selection: $settings.smoothLive) {
+        Text("Lowest").tag(false)
+        Text("Smooth").tag(true)
+      } label: {
+        SettingsRow(title: "Live delay", systemImage: "stopwatch.fill", color: .accentTeal)
+      }
+      Picker(selection: $settings.raidMode) {
+        ForEach(RaidMode.allCases) { mode in Text(mode.title).tag(mode) }
+      } label: {
+        SettingsRow(title: "Raids", systemImage: "person.3.fill", color: .purple)
+      }
+      Stepper(value: $settings.chatFontSize, in: 12...22, step: 1) {
+        SettingsRow(title: "Chat text", systemImage: "textformat.size", color: .green, value: "\(Int(settings.chatFontSize)) pt")
+      }
+    } header: {
+      Text("Live streams")
+    } footer: {
+      Text("Lowest is about a second behind live. Smooth is about two, for shaky connections.")
+    }
+  }
+
+  @ViewBuilder
+  private var picture: some View {
+    Section {
+      SettingsToggle("Sharpen the picture", systemImage: "wand.and.stars", color: .blue, isOn: $settings.enhancePicture)
+      SettingsToggle("Even out loud and quiet", systemImage: "waveform", color: .indigo, isOn: $settings.audioCompressor)
+    } header: {
+      Text("Picture and sound")
+    } footer: {
+      Text("Sharpening cleans up low qualities shown big, for a little more battery.")
+    }
+  }
+
+  @ViewBuilder
+  private var leaving: some View {
+    Section {
+      SettingsToggle("Keep playing in the background", systemImage: "headphones", color: .orange, isOn: $settings.backgroundAudio)
+      SettingsToggle("Buttons in Picture in Picture", systemImage: "pip.fill", color: .blue, isOn: $settings.pipControls)
+      SettingsToggle("All of multi-view in Picture in Picture", systemImage: "rectangle.split.2x2.fill", color: .accentTeal, isOn: $settings.multiviewPiPAll)
+        .disabled(!settings.pipControls)
+    } header: {
+      Text("When you leave the app")
+    } footer: {
+      Text((Mac.running ? "" : "With the phone locked, only the sound comes in, which saves data. ") + "Without its buttons, a stream comes back from Picture in Picture with no moment of black.")
+    }
+  }
+
+  @ViewBuilder
+  private var past: some View {
+    Section {
+      SettingsToggle("Play muted parts when possible", systemImage: "speaker.wave.2.fill", color: .green, isOn: $settings.unmuteVODs)
+      SettingsToggle("Skip parts without sound", systemImage: "forward.fill", color: .purple, isOn: $settings.skipMutedParts)
+    } header: {
+      Text("Past broadcasts")
+    } footer: {
+      Text("Twitch mutes copyrighted music but keeps the original sound for a day or two.")
+    }
+  }
+
+  @ViewBuilder
+  private var pages: some View {
+    Section {
+      NavigationLink {
+        NotificationSettingsView()
+      } label: {
+        SettingsRow(title: "Notifications", systemImage: "bell.badge.fill", color: .orange,
+          value: notifier.enabled || instantAlerts.active ? "On" : "Off")
+      }
+      NavigationLink {
+        RecordingsView()
+      } label: {
+        SettingsRow(title: "Recordings", systemImage: "record.circle", color: .pink)
+      }
+      NavigationLink {
+        DropsView()
+      } label: {
+        SettingsRow(title: "Drops & channel points", systemImage: "gift.fill", color: .purple)
+      }
+    } header: {
+      Text("More")
+    }
+  }
+
+  @ViewBuilder
+  private var trouble: some View {
+    Section {
+      NavigationLink {
+        ActivityLogView()
+      } label: {
+        SettingsRow(title: "Activity log", systemImage: "list.bullet", color: .gray)
+      }
+      SettingsToggle("Statistics over the video", systemImage: "chart.bar.fill", color: .indigo, isOn: $settings.showVideoStats)
+      Picker(selection: $settings.kestrelPlayer) {
+        Text("Kestrel").tag(true)
+        Text("Apple").tag(false)
+      } label: {
+        SettingsRow(title: "Player", systemImage: "play.fill", color: .accentTeal)
+      }
+      Button(role: .destructive) {
+        confirmReset = true
+      } label: {
+        SettingsRow(title: resetting ? "Erasing…" : "Reset Kestrel", systemImage: "arrow.counterclockwise", color: .red)
+      }
+      .disabled(resetting)
+    } header: {
+      Text("If something's wrong")
+    } footer: {
+      Text("Apple's player is several seconds further behind live, for a stream that misbehaves in Kestrel's. Reset erases everything stored on this \(Mac.deviceName): your login, follows added in Kestrel, watch progress, history, settings, recordings and downloaded videos.\n\nKestrel \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
     }
   }
 
@@ -181,24 +244,42 @@ struct SettingsView: View {
 
 /// A row in Settings like the system's own: a coloured symbol, the title, and what it's set to.
 struct SettingsRow: View {
+  static let icon: CGFloat = 29
   let title: String
   let systemImage: String
   let color: Color
   var value: String? = nil
 
   var body: some View {
-    HStack(spacing: 12) {
+    HStack(spacing: Space.edge) {
       Image(systemName: systemImage)
         .font(.system(size: 14, weight: .semibold))
         .foregroundColor(.white)
-        .frame(width: 29, height: 29)
-        .background(color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .frame(width: Self.icon, height: Self.icon)
+        .background(color, in: RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
       // The title keeps its one line; a long value gives way ("Picture in Picture" wrapped onto
       // two lines beside "With controls" on iPhone Duo's outer screen).
-      Text(title).foregroundColor(.primary).lineLimit(1).layoutPriority(1)
-      Spacer(minLength: 8)
+      Text(title).foregroundColor(.primary).lineLimit(value == nil ? 2 : 1).layoutPriority(1)
+      Spacer(minLength: Space.small)
       if let value { Text(value).foregroundColor(.secondary).lineLimit(1).minimumScaleFactor(0.85) }
     }
+  }
+}
+
+/// A switch in Settings, its words in line with the other rows' (some rows had a symbol and some didn't, so
+/// the words started in one place here and another there).
+struct SettingsToggle: View {
+  let title: String
+  let systemImage: String
+  let color: Color
+  @Binding var isOn: Bool
+
+  init(_ title: String, systemImage: String, color: Color, isOn: Binding<Bool>) {
+    (self.title, self.systemImage, self.color, _isOn) = (title, systemImage, color, isOn)
+  }
+
+  var body: some View {
+    Toggle(isOn: $isOn) { SettingsRow(title: title, systemImage: systemImage, color: color) }
   }
 }
 
@@ -232,9 +313,9 @@ struct NotificationSettingsView: View {
       }
       Section { MiniPlayerSpacer() }
     }
-    .environment(\.defaultMinListRowHeight, 1)
-    .blackPage()
+    .settingsPage()
     .navigationTitle("Notifications")
+    .navigationBarTitleDisplayMode(.inline)
   }
 }
 
@@ -283,7 +364,7 @@ struct AdBlockingView: View {
         }
       }
     }
-    .blackPage()
+    .settingsPage()
     .navigationTitle("Ads")
     .navigationBarTitleDisplayMode(.inline)
   }
@@ -293,7 +374,7 @@ struct AdBlockingView: View {
       settings.adBlocking = value
     } label: {
       HStack {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: Space.line) {
           Text(value.title).foregroundColor(.primary)
           Text(value.detail).font(.caption).foregroundColor(.secondary)
         }
@@ -338,14 +419,15 @@ struct ActivityLogView: View {
           .foregroundColor(.secondary)
       }
       ForEach(model.entries) { entry in
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: Space.line) {
           Text(Self.formatter.string(from: entry.date)).font(.caption.monospacedDigit()).foregroundColor(.secondary)
           Text(entry.message).font(.footnote)
         }
       }
     }
-    .blackPage()
+    .settingsPage()
     .navigationTitle("Activity log")
+    .navigationBarTitleDisplayMode(.inline)
     .toolbar {
       ToolbarItemGroup(placement: .navigationBarTrailing) {
         Button {

@@ -65,7 +65,7 @@ struct StatsOverlay: View {
       ForEach(groups.indices, id: \.self) { index in
         VStack(alignment: .leading, spacing: 1) {
           ForEach(groups[index]) { line in
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.small) {
               Text(line.label).foregroundColor(.white.opacity(0.65))
               Text(line.value).foregroundColor(.white)
             }
@@ -77,9 +77,9 @@ struct StatsOverlay: View {
     .lineLimit(1)
     .fixedSize()
     .allowsHitTesting(false)
-    .padding(6)
+    .padding(Space.small)
     .padding(.trailing, close == nil ? 0 : 26)
-    .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 6))
+    .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: Corner.picture))
     .overlay(alignment: .topTrailing) {
       if let close {
         Button(action: close) {
@@ -92,6 +92,6 @@ struct StatsOverlay: View {
         .accessibilityLabel("Hide video stats")
       }
     }
-    .padding(6)
+    .padding(Space.small)
   }
 }

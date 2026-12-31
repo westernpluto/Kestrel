@@ -107,6 +107,8 @@ struct FeedList<Content: View>: View {
   @ViewBuilder var content: () -> Content
   @State private var width: CGFloat = 0
   @State private var foldGap: CGFloat = 0
+  @State private var margins = PageMargins()
+  @Environment(\.outerMargins) private var outer
 
   var body: some View {
     List {
@@ -118,7 +120,9 @@ struct FeedList<Content: View>: View {
     .environment(\.defaultMinListRowHeight, 1)
     .environment(\.feedWidth, width)
     .environment(\.feedFoldGap, foldGap)
+    .environment(\.pageMargins, outer ?? margins)
     .refreshable { await detachedRefresh(refresh) }
+    .background(PageMarginProbe(margins: $margins).ignoresSafeArea())
     .background(
       GeometryReader { proxy in
         let gap = Self.foldGap(proxy)
@@ -179,12 +183,13 @@ extension EnvironmentValues {
 }
 
 enum FeedGrid {
-  /// One column on a phone. On a wide screen, as many tiles of at least `tile` points as fit, in
-  /// an even number of columns: iPhone Duo's fold runs down the middle of its inner display, and
-  /// an even count keeps it between tiles instead of across one.
+  /// One column on a phone. On a wide screen, as many tiles of at least `tile` points as fit. Up to iPhone
+  /// Duo's width in an even number of columns: its fold runs down the middle of the inner display, and an even
+  /// count keeps it between tiles instead of across one.
   static func columns(_ width: CGFloat, tile: CGFloat = 300) -> Int {
     guard width >= 600 else { return 1 }
-    return max(2, Int(width / tile) / 2 * 2)
+    let fit = Int(width / tile)
+    return width >= 1000 ? fit : max(2, fit / 2 * 2)
   }
 }
 
@@ -195,7 +200,7 @@ struct AdaptiveFeed<Item: Identifiable, Tile: View>: View {
   /// Narrowest a tile gets on a wide screen.
   var tileWidth: CGFloat = 300
   /// Space above and below each row on a phone.
-  var rowPadding: CGFloat = 7
+  var rowPadding: CGFloat = Space.small
   /// The item came on screen (to load more).
   var reached: (Item) -> Void = { _ in }
   @ViewBuilder var tile: (Item) -> Tile
@@ -214,21 +219,21 @@ struct AdaptiveFeed<Item: Identifiable, Tile: View>: View {
       let lines = stride(from: 0, to: items.count, by: columns).map { Array(items[$0..<min($0 + columns, items.count)]) }
       ForEach(lines, id: \.first?.id) { line in
         let half = columns / 2
-        HStack(alignment: .top, spacing: 16) {
+        HStack(alignment: .top, spacing: Space.gap) {
           ForEach(Array(line.prefix(half))) { item in
             tile(item).frame(maxWidth: .infinity, alignment: .topLeading)
           }
           // The last line's tiles stay the same width as the others.
           ForEach(0..<max(0, half - line.count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }
           // iPhone Duo partly folded: the middle gap as wide as the fold.
-          if foldGap > 0 { Color.clear.frame(width: max(0, foldGap - 16), height: 0) }
+          if foldGap > 0 { Color.clear.frame(width: max(0, foldGap - Space.gap), height: 0) }
           ForEach(Array(line.dropFirst(half))) { item in
             tile(item).frame(maxWidth: .infinity, alignment: .topLeading)
           }
           ForEach(0..<(columns - max(line.count, half)), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }
         }
         .environment(\.feedColumns, columns)
-        .feedRow(top: 9, bottom: 9)
+        .feedRow()
         .onAppear { if let last = line.last { reached(last) } }
       }
     }
@@ -239,6 +244,8 @@ struct AdaptiveFeed<Item: Identifiable, Tile: View>: View {
 struct StreamTile: View {
   let stream: LiveStream
   var showCategory = true
+  /// Tapped, before it opens.
+  var opened: () -> Void = {}
   @Environment(\.feedColumns) private var columns
   @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -247,12 +254,12 @@ struct StreamTile: View {
     // the card, or the whole row, out on a see-through background).
     // (A card at the largest text sizes too: beside the picture there was room for a word or two.)
     if columns > 1 || typeSize.isAccessibilitySize {
-      HoldMenuTile(cornerRadius: 10, menu: { StreamMenu.make(stream) }) {
-        StreamCard(stream: stream, showChannel: true, showCategory: showCategory, holdMenu: false)
+      HoldMenuTile(cornerRadius: Corner.card, menu: { StreamMenu.make(stream) }) {
+        StreamCard(stream: stream, showChannel: true, showCategory: showCategory, holdMenu: false, opened: opened)
       }
     } else {
-      HoldMenuTile(cornerRadius: 8, menu: { StreamMenu.make(stream) }) {
-        StreamRow(stream: stream, showCategory: showCategory, holdMenu: false)
+      HoldMenuTile(cornerRadius: Corner.picture, menu: { StreamMenu.make(stream) }) {
+        StreamRow(stream: stream, showCategory: showCategory, holdMenu: false, opened: opened)
       }
     }
   }
@@ -399,27 +406,15 @@ final class HoldMenuHostView: UIView, UIContextMenuInteractionDelegate {
   }
 }
 
-extension View {
-  /// A row in a FeedList: no separator or highlight, with the usual margins.
-  func feedRow(top: CGFloat = 6, bottom: CGFloat = 6, horizontal: CGFloat = 16) -> some View {
-    listRowInsets(EdgeInsets(top: top, leading: horizontal, bottom: bottom, trailing: horizontal))
-      .listRowSeparator(.hidden)
-      .listRowBackground(Color.clear)
-  }
-}
-
 struct LiveBadge: View {
   var viewers: Int?
   var body: some View {
-    HStack(spacing: 4) {
-      Circle().fill(Color.liveRed).frame(width: 7, height: 7)
-      Text(viewers.map(Format.viewers) ?? "LIVE").font(.caption2.weight(.bold)).monospacedDigit()
+    HStack(spacing: Space.tight) {
+      Circle().fill(Color.liveRed).frame(width: 6, height: 6)
+      Text(viewers.map(Format.viewers) ?? "LIVE")
         .accessibilityLabel(viewers.map { "Live, \(Format.viewers($0)) watching" } ?? "Live")
     }
-    .padding(.horizontal, 6)
-    .padding(.vertical, 3)
-    .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 4))
-    .foregroundColor(.white)
+    .pictureBadge()
   }
 }
 
@@ -427,42 +422,37 @@ struct LiveBadge: View {
 /// the right, with the stream's tags. The whole row is one tile that opens the stream (hold it for
 /// the channel or category).
 struct StreamRow: View {
+  /// A row's picture (a video's in a list too).
+  static let pictureWidth: CGFloat = 156
   let stream: LiveStream
   var showCategory = true
   /// Its own SwiftUI hold menu (off when HoldMenuTile gives it UIKit's).
   var holdMenu = true
+  var opened: () -> Void = {}
   @EnvironmentObject private var app: AppModel
 
   var body: some View {
     Button {
+      opened()
       app.playing = .live(stream.channel)
     } label: {
-      HStack(alignment: .top, spacing: 12) {
+      HStack(alignment: .top, spacing: Space.edge) {
         RemoteImage(url: TwitchAPI.image(stream.previewImageURL, width: 440, height: 248))
           .aspectRatio(16 / 9, contentMode: .fit)
-          .frame(width: 156)
-          .overlay(alignment: .bottomLeading) {
-            HStack(spacing: 3) {
-              Circle().fill(Color.liveRed).frame(width: 6, height: 6)
-              Text(Format.viewers(stream.viewers)).font(.caption2.weight(.semibold)).monospacedDigit()
-                .accessibilityLabel("Live, \(Format.viewers(stream.viewers)) watching")
-            }
-            .foregroundColor(.white)
-            .padding(.horizontal, 5).padding(.vertical, 2)
-            .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 3))
-            .padding(5)
-          }
-          .overlay(alignment: .bottomTrailing) { UptimeBadge(since: stream.startedAt).padding(5) }
-          .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-          .overlay(alignment: .topTrailing) { MultiviewQuickAdd(channel: stream.channel, compact: true).padding(4) }
+          .frame(width: Self.pictureWidth)
+          .overlay(alignment: .bottomLeading) { LiveBadge(viewers: stream.viewers).padding(Space.tight) }
+          .overlay(alignment: .bottomTrailing) { UptimeBadge(since: stream.startedAt).padding(Space.tight) }
+          .clipShape(RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
+          .overlay(alignment: .topTrailing) { MultiviewQuickAdd(channel: stream.channel, compact: true).padding(Space.tight) }
 
-        VStack(alignment: .leading, spacing: 3) {
-          HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: Space.line) {
+          HStack(spacing: Space.small) {
             Avatar(url: stream.channel.profileImageURL, size: 20)
             Text(stream.channel.name).font(.subheadline.weight(.semibold)).foregroundColor(.primary).lineLimit(1)
           }
           Text(stream.title.isEmpty ? stream.channel.name : stream.title)
-            .font(.footnote).foregroundColor(.secondary).lineLimit(2)
+            // (On a category's own page the line that names it is free: the title has it.)
+            .font(.footnote).foregroundColor(.secondary).lineLimit(showCategory ? 2 : 3)
             .multilineTextAlignment(.leading)
           StreamSubline(stream: stream, showCategory: showCategory)
         }
@@ -535,9 +525,7 @@ struct UptimeBadge: View {
 
   var body: some View {
     if let uptime = Format.uptime(since: since) {
-      Text(uptime).font(.caption2.monospacedDigit().weight(.medium)).foregroundColor(.white)
-        .padding(.horizontal, 5).padding(.vertical, 2)
-        .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 4))
+      Text(uptime).pictureBadge()
         .accessibilityLabel("for \(uptime)")
     }
   }
@@ -554,7 +542,7 @@ struct StreamSubline: View {
     let category = showCategory ? stream.category?.name : nil
     let language = StreamLanguage.foreign(in: stream.tags)
     if category != nil || language != nil {
-      HStack(spacing: 5) {
+      HStack(spacing: Space.tight) {
         if let category { Text(category).foregroundColor(.accentTeal) }
         if let language {
           Text(category == nil ? language : "· \(language)").foregroundColor(.secondary).layoutPriority(1)
@@ -589,19 +577,30 @@ enum StreamLanguage {
 struct ScrolledTitle: ViewModifier {
   let title: String
   let shown: Bool
+  @Environment(\.horizontalSizeClass) private var sizeClass
 
   func body(content: Content) -> some View {
-    content
-      .navigationTitle(title)
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .principal) {
-          Text(title).font(.headline).lineLimit(1)
-            .opacity(shown ? 1 : 0)
-            .animation(.easeInOut(duration: 0.2), value: shown)
-            .accessibilityHidden(!shown)
+    // (On an iPad and a Mac the sections have the middle of the bar, and a title went in a second bar under
+    // it: an empty band over the page's own heading.)
+    if #available(iOS 18, *), Self.sectionsOnTop(sizeClass) {
+      content.navigationTitle(title).navigationBarTitleDisplayMode(.inline).toolbar(removing: .title)
+    } else {
+      content
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .principal) {
+            Text(title).font(.headline).lineLimit(1)
+              .opacity(shown ? 1 : 0)
+              .animation(.easeInOut(duration: 0.2), value: shown)
+              .accessibilityHidden(!shown)
+          }
         }
-      }
+    }
+  }
+
+  static func sectionsOnTop(_ sizeClass: UserInterfaceSizeClass?) -> Bool {
+    sizeClass == .regular && UIDevice.current.userInterfaceIdiom != .phone
   }
 }
 
@@ -618,14 +617,14 @@ struct PillLabel: View {
 
   var body: some View {
     // (Not a Label: in a list it sets its icon apart, in a column of its own.)
-    HStack(spacing: 6) {
+    HStack(spacing: Space.small) {
       Image(systemName: systemImage)
       Text(title)
     }
     .font(.subheadline.weight(.semibold))
     .lineLimit(1)
-    .padding(.horizontal, 14)
-    .frame(minHeight: 38)
+    .padding(.horizontal, Space.gap)
+    .frame(minHeight: 40)
     .foregroundColor(filled ? .black : tint)
     .background(filled ? Color.accentTeal : Color.white.opacity(0.1), in: Capsule())
     .contentShape(Capsule())
@@ -640,8 +639,8 @@ struct TagChip: View {
       .font(.caption2.weight(.semibold))
       .lineLimit(1)
       .fixedSize()
-      .padding(.horizontal, 7)
-      .padding(.vertical, 3)
+      .padding(.horizontal, Space.small)
+      .padding(.vertical, Space.tight)
       .background(Color.chip, in: Capsule())
       .foregroundColor(.chipText)
   }
@@ -655,29 +654,32 @@ struct StreamCard: View {
   var showCategory = true
   /// Its own SwiftUI hold menu (off when HoldMenuTile gives it UIKit's).
   var holdMenu = true
+  var opened: () -> Void = {}
   @EnvironmentObject private var app: AppModel
 
   var body: some View {
     Button {
+      opened()
       app.playing = .live(stream.channel)
     } label: {
-      VStack(alignment: .leading, spacing: 8) {
+      VStack(alignment: .leading, spacing: Space.small) {
         RemoteImage(url: TwitchAPI.image(stream.previewImageURL, width: 640, height: 360))
           .aspectRatio(16 / 9, contentMode: .fit)
-          .overlay(alignment: .topLeading) { LiveBadge(viewers: stream.viewers).padding(8) }
-          .overlay(alignment: .bottomTrailing) { UptimeBadge(since: stream.startedAt).padding(8) }
+          // (In the same corners as on a row's picture.)
+          .overlay(alignment: .bottomLeading) { LiveBadge(viewers: stream.viewers).padding(Space.small) }
+          .overlay(alignment: .bottomTrailing) { UptimeBadge(since: stream.startedAt).padding(Space.small) }
           .overlay {
             if !showChannel {
               Image(systemName: "play.fill").font(.system(size: 30, weight: .bold)).foregroundColor(.white)
                 .shadow(color: .black.opacity(0.6), radius: 6)
             }
           }
-          .clipShape(RoundedRectangle(cornerRadius: 10))
-          .overlay(alignment: .topTrailing) { MultiviewQuickAdd(channel: stream.channel).padding(6) }
-        VStack(alignment: .leading, spacing: 4) {
+          .clipShape(RoundedRectangle(cornerRadius: Corner.card, style: .continuous))
+          .overlay(alignment: .topTrailing) { MultiviewQuickAdd(channel: stream.channel).padding(Space.small) }
+        VStack(alignment: .leading, spacing: Space.line) {
           if showChannel {
-            HStack(spacing: 6) {
-              Avatar(url: stream.channel.profileImageURL, size: 22)
+            HStack(spacing: Space.small) {
+              Avatar(url: stream.channel.profileImageURL, size: 24)
               Text(stream.channel.name).font(.subheadline.weight(.bold)).foregroundColor(.primary).lineLimit(1)
             }
           }
@@ -708,13 +710,13 @@ struct ChannelRow: View {
   var liveViewers: Int?
 
   var body: some View {
-    HStack(spacing: 12) {
+    HStack(spacing: Space.edge) {
       Avatar(url: channel.profileImageURL, size: 44)
         .overlay(alignment: .bottomTrailing) {
           if liveViewers != nil { Circle().fill(Color.liveRed).frame(width: 12, height: 12).overlay(Circle().stroke(.black, lineWidth: 2)) }
         }
-      VStack(alignment: .leading, spacing: 2) {
-        Text(channel.name).font(.body.weight(.semibold))
+      VStack(alignment: .leading, spacing: Space.line) {
+        Text(channel.name).font(.body.weight(.semibold)).lineLimit(1)
         if let subtitle { Text(subtitle).font(.footnote).foregroundColor(.secondary).lineLimit(1) }
       }
       Spacer()
@@ -728,10 +730,11 @@ struct CategoryTile: View {
   let category: Category
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
+    VStack(alignment: .leading, spacing: Space.line) {
       RemoteImage(url: TwitchAPI.image(category.boxArtURL, width: 285, height: 380))
         .aspectRatio(285 / 380, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: Corner.picture, style: .continuous))
+        .padding(.bottom, Space.tight)
       Text(category.name).font(.caption.weight(.semibold)).lineLimit(1)
       if category.viewers > 0 {
         Text("\(Format.viewers(category.viewers)) watching").font(.caption2).foregroundColor(.secondary)
@@ -748,13 +751,13 @@ struct ErrorBanner: View {
   var retry: (() -> Void)?
 
   var body: some View {
-    VStack(spacing: 10) {
+    VStack(spacing: Space.edge) {
       Image(systemName: "exclamationmark.triangle").font(.title2).foregroundColor(.orange)
       Text(message).font(.footnote).multilineTextAlignment(.center).foregroundColor(.secondary)
       if let retry { Button("Try again", action: retry).buttonStyle(.bordered) }
     }
     .frame(maxWidth: .infinity)
-    .padding(24)
+    .padding(Space.section)
   }
 }
 
@@ -802,13 +805,13 @@ struct ListEnd: View {
   var action: (title: String, run: () -> Void)?
 
   var body: some View {
-    VStack(spacing: 10) {
+    VStack(spacing: Space.edge) {
       Text(message).font(.footnote).multilineTextAlignment(.center).foregroundColor(.secondary)
       if let action { Button(action.title, action: action.run).buttonStyle(.bordered) }
     }
     .frame(maxWidth: .infinity)
-    .padding(.horizontal, 24)
-    .padding(.vertical, 16)
+    .padding(.horizontal, Space.section)
+    .padding(.vertical, Space.gap)
   }
 }
 
@@ -819,13 +822,13 @@ struct EmptyState: View {
   let message: LocalizedStringKey
 
   var body: some View {
-    VStack(spacing: 10) {
-      Image(systemName: systemImage).font(.system(size: 40)).foregroundColor(.secondary)
+    VStack(spacing: Space.small) {
+      Image(systemName: systemImage).font(.system(size: 34)).foregroundColor(.secondary)
       Text(title).font(.headline)
       Text(message).font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.center)
     }
     .frame(maxWidth: .infinity)
-    .padding(32)
+    .padding(.horizontal, Space.gap).padding(.vertical, Space.section)
   }
 }
 
