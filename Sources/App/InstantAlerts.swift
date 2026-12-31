@@ -451,7 +451,7 @@ struct InstantAlertsView: View {
         Button {
           Task {
             let sent = await alerts.sendTest()
-            testResult = sent ? "Sent: it should be on your \(UIDevice.current.model) now." : "Couldn't reach \(alerts.server)."
+            testResult = sent ? "Sent: it should be on your \(Mac.deviceName) now." : "Couldn't reach \(alerts.server)."
           }
         } label: {
           Label("Send a test alert", systemImage: "paperplane")
@@ -529,6 +529,7 @@ struct InstantAlertsView: View {
       Section { MiniPlayerSpacer() }
     }
     .environment(\.defaultMinListRowHeight, 1)
+    .blackPage()
     .navigationTitle("Instant alerts")
     .navigationBarTitleDisplayMode(.inline)
     .confirmationDialog("Remove the relay from Cloudflare?", isPresented: $confirmOff, titleVisibility: .visible) {

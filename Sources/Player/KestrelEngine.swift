@@ -51,6 +51,87 @@ final class KestrelEngine: NSObject {
       }
     }
   }
+  /// The layer iOS has in the window, once the app has a picture of its own again: fed (decoding by
+  /// itself) until the window's gone.
+  private(set) var windowLayer: AVSampleBufferDisplayLayer?
+  /// It missed something: nothing goes in before a keyframe.
+  private var windowWaits = false
+  /// The window opened as the app was left: the last picture, over the card iOS lays on the player
+  /// meanwhile (dark, "This video is playing in picture in picture"), which was all there was to see of
+  /// it in the app switcher and until the app was back in front.
+  private(set) var awayStill: CALayer?
+
+  /// The window's opening as the app is left (before anything on the layer changes).
+  func coverWindowSpot() {
+    guard onScreenLayers != nil, windowLayer == nil, let still = makeCover(of: displayLayer) else { return }
+    awayStill = still
+    onScreenLayers?()
+  }
+
+  /// On the way back in: the frame the window shows now, not the one from before.
+  private func refreshAwayStill() {
+    guard let awayStill, windowLayer == nil, let still = makeCover(of: displayLayer) else { return }
+    awayStill.contents = still.contents
+  }
+
+  private func dropAwayStill() {
+    guard awayStill != nil else { return }
+    awayStill = nil
+    onScreenLayers?()
+  }
+  /// Shrinks what the window lands on to a small spot (set by the view).
+  var pinWindowSpot: (() -> Void)?
+
+  /// Back in the app with the window still up: the app has its own picture again from now, on a fresh
+  /// layer over the window's. Handed back the window's layer, the picture's whole place in the app was
+  /// black as the window landed: iOS empties the window about five frames before it takes it away, and
+  /// its card ("This video is playing in picture in picture") then fades off the layer for a third of a
+  /// second. True if there's a picture of the app's own.
+  @discardableResult
+  func takePictureHome() -> Bool {
+    if windowLayer != nil { return true }
+    guard running, screenInPictureInPicture, !audioOnly, onScreenLayers != nil, group.first?.keyframe == true,
+      UIApplication.shared.applicationState != .background
+    else { return false }
+    let fresh = AVSampleBufferDisplayLayer()
+    fresh.videoGravity = displayLayer.videoGravity
+    fresh.controlTimebase = videoClock
+    windowLayer = displayLayer
+    windowWaits = false
+    displayLayer = fresh
+    onScreenLayers?()
+    // (Decoded here again from now, caught up to the frame playing: see `resumeRemembered`.)
+    screenInPictureInPicture = false
+    if decodeInLayer {
+      let showing = now
+      for earlier in group {
+        if let sample = earlier.sample(hidden: earlier.pts < showing - frameLength) { fresh.enqueue(sample) }
+      }
+    }
+    screenNote("the app's own picture, over the window's")
+    return true
+  }
+
+  /// Once the app's own picture is on screen (or after `limit` seconds): `then`.
+  func whenPictureIsHome(within limit: TimeInterval, _ then: @escaping @MainActor () -> Void) {
+    let started = Date()
+    @MainActor func check() {
+      if screenDrawing || Date().timeIntervalSince(started) > limit { return then() }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { MainActor.assumeIsolated { check() } }
+    }
+    check()
+  }
+
+  private func feedWindow(_ entry: GroupFrame, hidden: Bool) {
+    guard let layer = windowLayer else { return }
+    if layer.status == .failed || layer.requiresFlushToResumeDecoding {
+      layer.flush()
+      windowWaits = true
+    }
+    if entry.keyframe { windowWaits = false }
+    if !windowWaits, let sample = entry.sample(hidden: hidden) { layer.enqueue(sample) }
+  }
+
   /// When the Picture in Picture window last went (see `holdScreenLayer`).
   private var pictureInPictureEndedAt = Date.distantPast
   /// The screen's layer is kept, not replaced, when it needs catching up: while it's in the window,
@@ -69,8 +150,16 @@ final class KestrelEngine: NSObject {
 
   /// The window's gone and the picture is back in the app.
   func pictureInPictureEnded() {
-    screenInPictureInPicture = false
     pictureInPictureEndedAt = Date()
+    awayStill = nil
+    if let old = windowLayer {
+      // (The app has had its own picture since before: the window's layer just goes.)
+      windowLayer = nil
+      onScreenLayers?()
+      old.flushAndRemoveImage()
+      return
+    }
+    screenInPictureInPicture = false
     // (The picture isn't forced to the player's size here: iOS animates it back into place, and
     // snapping it there over the next second cut that animation short.)
     dropHandbackCoverWhenDrawing()
@@ -503,6 +592,9 @@ final class KestrelEngine: NSObject {
     } else {
       displayLayer.flushAndRemoveImage()
     }
+    windowLayer?.flush()
+    windowWaits = true
+    if !keepPicture { dropAwayStill() }
     retireOldLayer(force: true)
     group = []
     audio.flush()
@@ -526,6 +618,7 @@ final class KestrelEngine: NSObject {
     if !sharesConnections { urlSession.invalidateAndCancel() }
     describeScreen = nil
     refitScreen = nil
+    pinWindowSpot = nil
     onScreenLayers = nil
     onScreenLayerReplaced = nil
   }
@@ -939,15 +1032,15 @@ final class KestrelEngine: NSObject {
         // further back, keeping more in hand. So only a channel that hasn't shown any in this
         // session, over four playlists in a row (about three seconds), counts as not low latency.
         // (Where an ad begins, what's listed ends early: that says nothing about the channel.)
-        let cut = text.contains(LowLatencyPlaylist.cutTag)
-        let prefetch = text.contains("#EXT-X-TWITCH-PREFETCH:")
+        let cut = text.holds(LowLatencyPlaylist.cutTag)
+        let prefetch = text.holds("#EXT-X-TWITCH-PREFETCH:")
         if cut || inAdBreak { adNear = Date() }
-        if text.contains("#EXTINF"), !cut { latestHasPrefetch = prefetch }
+        if text.holds("#EXTINF"), !cut { latestHasPrefetch = prefetch }
         if prefetch {
           prefetchSeen = true
           playlistsWithoutPrefetch = 0
           wholeSegments = false
-        } else if text.contains("#EXTINF"), !inAdBreak, !cut {
+        } else if text.holds("#EXTINF"), !inAdBreak, !cut {
           playlistsWithoutPrefetch += 1
           if !prefetchSeen, playlistsWithoutPrefetch >= 4 { wholeSegments = true }
         }
@@ -1458,6 +1551,7 @@ final class KestrelEngine: NSObject {
     if let last = lastDecodeTime, dts > last, dts - last < 9000 { frameLength = dts - last }
     lastDecodeTime = dts
     let entry = GroupFrame(payload: payload, format: format, pts: time, dts: dts, duration: frameLength, keyframe: frame.isKeyframe)
+    feedWindow(entry, hidden: hidden)
     if decodeInLayer {
       // The picture on screen (left alone in the background: it can't decode there, and is
       // brought back up to the frame showing when the app returns).
@@ -1684,6 +1778,7 @@ final class KestrelEngine: NSObject {
 
   private func enteringForeground() {
     screenNote("app back")
+    refreshAwayStill()
     inBackground = false
     lifecycleChangedAt = Date()
     // Decoding comes back with the app being active: catching up before that only reset the screen.
@@ -1750,6 +1845,7 @@ final class KestrelEngine: NSObject {
     }
     decoder = nil
     decoderFormat = nil
+    pictureFormat = nil
     showFrom = .min
     failedRun = 0
     failedRunSince = nil
@@ -1794,7 +1890,12 @@ final class KestrelEngine: NSObject {
     guard time >= showFrom else { return }
     // (The same description for every picture until the size or kind changes: made sixty times
     // a second otherwise.)
-    if pictureFormat.map({ !CMVideoFormatDescriptionMatchesImageBuffer($0, imageBuffer: image) }) ?? true {
+    // (Told by the picture's size and layout. The decoder is made again when the stream's own format
+    // changes, and this with it. Asking the system to compare everything, for every frame, cost most of
+    // what showing one does.)
+    let shape = (CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image), CVPixelBufferGetPixelFormatType(image))
+    if pictureFormat == nil || shape != pictureShape {
+      pictureShape = shape
       var made: CMVideoFormatDescription?
       CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: image, formatDescriptionOut: &made)
       pictureFormat = made
@@ -1820,6 +1921,7 @@ final class KestrelEngine: NSObject {
 
   /// The description of the decoded pictures (see `decoded`).
   private var pictureFormat: CMVideoFormatDescription?
+  private var pictureShape: (Int, Int, OSType) = (0, 0, 0)
 
   /// Frames in a row that didn't decode, and since when (said in the log once the picture moves).
   private var failedRun = 0

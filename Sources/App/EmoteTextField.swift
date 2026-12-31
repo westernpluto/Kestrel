@@ -56,7 +56,7 @@ struct EmoteTextField: UIViewRepresentable {
     view.font = Self.font
     view.textColor = .white
     view.backgroundColor = .clear
-    view.tintColor = UIColor(red: 0.16, green: 0.78, blue: 0.72, alpha: 1)
+    view.tintColor = .accentTeal
     view.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
     view.textContainer.lineFragmentPadding = 0
     view.autocorrectionType = .default

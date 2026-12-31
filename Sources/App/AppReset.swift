@@ -54,6 +54,14 @@ enum AppReset {
     UserDefaults.standard.synchronize()
 
     // Files: caches, saved data, temporary files.
+    #if targetEnvironment(macCatalyst)
+      // On a Mac these folders are Kestrel's own only inside its sandbox. Outside it they're the person's:
+      // everything in their Documents would go. Built without the sandbox, nothing is touched.
+      guard ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil, NSHomeDirectory().contains("/Library/Containers/") else {
+        ActivityLog.shared.add("Kestrel was reset (its files were left: this copy has no folder of its own)")
+        return
+      }
+    #endif
     let manager = FileManager.default
     var folders = [manager.temporaryDirectory]
     for directory in [FileManager.SearchPathDirectory.cachesDirectory, .applicationSupportDirectory, .documentDirectory] {

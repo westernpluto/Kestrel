@@ -72,6 +72,9 @@ struct PlayerVideoArea: View {
   @State private var skippedTask: Task<Void, Never>?
   /// The other streams along the bottom of full screen.
   @State private var trayOpen = false
+  /// Where the pointer last was, and when it last brought the controls up.
+  @State private var hoverAt = CGPoint.zero
+  @State private var hoverShown = Date.distantPast
 
   /// Full screen with chat put away: a small see-through chat can lie over the video instead.
   private var overlayAvailable: Bool { landscape && !chatOpen && chat != nil }
@@ -190,6 +193,16 @@ struct PlayerVideoArea: View {
           .transition(.opacity)
           .allowsHitTesting(false)
       }
+      if let volume = model.volumeShown, !model.isFast {
+        Label("\(volume)%", systemImage: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill")
+          .font(.subheadline.weight(.bold)).monospacedDigit().foregroundColor(.white)
+          .padding(.horizontal, 14).padding(.vertical, 8)
+          .background(.black.opacity(0.55), in: Capsule())
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+          .padding(.top, controlInsets.top + topBarExtra.top + 48)
+          .transition(.opacity)
+          .allowsHitTesting(false)
+      }
       if trayOpen, trayAvailable, chromeVisible, let channel = model.channel {
         ChannelTray(
           watching: channel.id, category: model.stream?.category, insets: controlInsets,
@@ -217,6 +230,23 @@ struct PlayerVideoArea: View {
     .clipped()
     .animation(.easeInOut(duration: 0.15), value: skipped)
     .animation(.easeInOut(duration: 0.15), value: model.isFast)
+    .animation(.easeInOut(duration: 0.15), value: model.volumeShown == nil)
+    // A mouse or trackpad (a Mac, an iPad with one): moving it brings the controls up, as on any desktop
+    // player; off the video, they go.
+    .onContinuousHover { phase in
+      guard !minimized, !trayOpen, !controlsElsewhere else { return }
+      switch phase {
+      case .active(let place):
+        guard hypot(place.x - hoverAt.x, place.y - hoverAt.y) > 3 else { return }
+        hoverAt = place
+        if !controlsVisible || Date().timeIntervalSince(hoverShown) > 0.5 {
+          hoverShown = Date()
+          scheduleHide(after: 2.5)
+        }
+      case .ended:
+        if controlsVisible { scheduleHide(after: 0.6) }
+      }
+    }
     .onChange(of: holding) { down in
       // (Only where it does something: on a live stream, resting before a swipe called it off.)
       if !down, model.isFast { lastHold = Date() }
@@ -531,6 +561,7 @@ struct PlayerVideoArea: View {
       try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
       guard !Task.isCancelled else { return }
       controlsVisible = false
+      if landscape, !model.isPaused { Mac.hidePointer() }
     }
   }
 }
@@ -1844,7 +1875,7 @@ struct RecordButton: View {
 
     var body: some View {
       Menu {
-        Section("Record, saved on this \(UIDevice.current.model)") {
+        Section("Record, saved on this \(Mac.deviceName)") {
           ForEach(options, id: \.self) { label in
             Button("\(label) · \(RecordQuality.sizePerHour(label))") { start(label) }
           }

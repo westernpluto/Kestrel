@@ -33,7 +33,7 @@ struct SettingsView: View {
         Text("Twitch account")
       } footer: {
         if account.session == nil {
-          Text("Sign in to chat as yourself and see who you follow. Your login stays on this \(UIDevice.current.model) and only goes to Twitch.")
+          Text("Sign in to chat as yourself and see who you follow. Your login stays on this \(Mac.deviceName) and only goes to Twitch.")
         }
       }
 
@@ -134,11 +134,12 @@ struct SettingsView: View {
       } header: {
         Text("If something's wrong")
       } footer: {
-        Text("Apple's player is several seconds further behind live, for a stream that misbehaves in Kestrel's. Reset erases everything stored on this \(UIDevice.current.model): your login, follows added in Kestrel, watch progress, history, settings, recordings and downloaded videos.\n\nKestrel \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
+        Text("Apple's player is several seconds further behind live, for a stream that misbehaves in Kestrel's. Reset erases everything stored on this \(Mac.deviceName): your login, follows added in Kestrel, watch progress, history, settings, recordings and downloaded videos.\n\nKestrel \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
       }
       Section { MiniPlayerSpacer() }
     }
     .environment(\.defaultMinListRowHeight, 1)
+    .blackPage()
     .navigationTitle("Settings")
     .sheet(isPresented: $showLogin) { TwitchLoginView() }
     .confirmationDialog("Erase everything and start fresh?", isPresented: $confirmReset, titleVisibility: .visible) {
@@ -232,6 +233,7 @@ struct NotificationSettingsView: View {
       Section { MiniPlayerSpacer() }
     }
     .environment(\.defaultMinListRowHeight, 1)
+    .blackPage()
     .navigationTitle("Notifications")
   }
 }
@@ -281,6 +283,7 @@ struct AdBlockingView: View {
         }
       }
     }
+    .blackPage()
     .navigationTitle("Ads")
     .navigationBarTitleDisplayMode(.inline)
   }
@@ -341,6 +344,7 @@ struct ActivityLogView: View {
         }
       }
     }
+    .blackPage()
     .navigationTitle("Activity log")
     .toolbar {
       ToolbarItemGroup(placement: .navigationBarTrailing) {

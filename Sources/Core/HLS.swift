@@ -596,9 +596,9 @@ struct HLSMediaPlaylist {
         }
         // (Looked for until found: six searches through every tag line, long ad tags included.)
         if !playlist.hasAdSignifier,
-          line.contains("stitched-ad") || line.contains("EXT-X-CUE-OUT") || line.contains("twitch-stitched")
-          || line.contains("live-video-net-stitched")
-          || line.contains("twitch-maf-ad") || line.contains("twitch-trigger")
+          line.holds("stitched-ad") || line.holds("EXT-X-CUE-OUT") || line.holds("twitch-stitched")
+          || line.holds("live-video-net-stitched")
+          || line.holds("twitch-maf-ad") || line.holds("twitch-trigger")
         {
           playlist.hasAdSignifier = true
         }
@@ -625,8 +625,8 @@ struct HLSMediaPlaylist {
     for index in playlist.segments.indices {
       var segment = playlist.segments[index]
       let title = segment.title.trimmingCharacters(in: .whitespaces)
-      let byTitle = title.contains("Amazon")
-      let byURL = HLS.adSegmentPatterns.contains { segment.uri.contains($0) }
+      let byTitle = title.holds("Amazon")
+      let byURL = HLS.adSegmentPatterns.contains { segment.uri.holds($0) }
       // (Also when the whole window is ad, i.e. no "live" title left to compare with.)
       let byLiveTitle =
         !segment.isPrefetch && playlist.hasAdSignifier && !title.hasPrefix("live") && (anyLiveTitle || !title.isEmpty)
@@ -636,5 +636,19 @@ struct HLSMediaPlaylist {
       playlist.segments[index] = segment
     }
     return playlist
+  }
+}
+
+extension StringProtocol {
+  /// Whether `needle` (plain ASCII) is in it. By its bytes: the playlist of a live stream is looked
+  /// through several times a second, and Foundation's `contains`, which goes by characters and what
+  /// counts as the same letter, took most of that time.
+  func holds(_ needle: String) -> Bool {
+    utf8.withContiguousStorageIfAvailable { hay in
+      needle.utf8.withContiguousStorageIfAvailable { wanted in
+        guard !wanted.isEmpty, let start = hay.baseAddress, let find = wanted.baseAddress else { return wanted.isEmpty }
+        return memmem(start, hay.count, find, wanted.count) != nil
+      }
+    }.flatMap { $0 } ?? contains(needle)
   }
 }

@@ -1212,6 +1212,19 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
   private var holdGeneration = 0
   /// What arrived meanwhile: nil = nothing, true = a full reload is due.
   private var heldReload: Bool?
+  /// Out of sight behind the mini player: nothing is laid out or moved until it's back (every message
+  /// was, for nobody).
+  var outOfSight = false {
+    didSet {
+      guard outOfSight != oldValue else { return }
+      if outOfSight { return stopGlide() }
+      if heldReload != nil {
+        heldReload = nil
+        chatUpdated(fullReload: true)
+      }
+      if following { scrollToBottom(animated: false) }
+    }
+  }
   private var heldImages = false
   /// When rows were last measured for a new width (see `reflowForWidth`).
   private var lastReflow: CFTimeInterval = 0
@@ -1357,7 +1370,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
   }
 
   private func chatUpdated(fullReload: Bool) {
-    if menuHold {
+    if menuHold || outOfSight {
       heldReload = (heldReload ?? false) || fullReload
       return
     }
@@ -1523,7 +1536,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
   }
 
   fileprivate func glideStep(_ link: CADisplayLink) {
-    guard following, !menuHold, !tableView.isDragging, !tableView.isDecelerating else {
+    guard following, !menuHold, !outOfSight, !tableView.isDragging, !tableView.isDecelerating else {
       stopGlide()
       return
     }
@@ -1716,6 +1729,7 @@ struct ChatMessagesView: UIViewControllerRepresentable {
   func updateUIViewController(_ controller: ChatViewController, context: Context) {
     controller.onMention = onMention
     if controller.view.isUserInteractionEnabled != active { controller.view.isUserInteractionEnabled = active }
+    controller.outOfSight = !active
   }
 }
 
@@ -1742,6 +1756,13 @@ struct ChatPanel: View {
   var compact = false
   /// False while the player is shrunk into the mini player: the message box can't take focus.
   var active = true
+  /// The colour it lies on (the emotes' section titles, which stay at the top as emotes pass under
+  /// them, are the same).
+  var surface: Color = .panel
+  /// Chat lies over the video, see-through.
+  var overVideo = false
+  /// Room to keep clear at the sides (a camera, a rounded corner). The emotes run to the edges, evenly.
+  var sides = EdgeInsets()
   @ObservedObject private var account = TwitchAccount.shared
   @State private var draft = ""
   /// The input bar's width (narrow: bubbles instead of text).
@@ -1761,6 +1782,14 @@ struct ChatPanel: View {
   @StateObject private var gifKeyboard = GifKeyboardModel()
 
   private static let spring = Animation.spring(response: 0.32, dampingFraction: 0.86)
+  /// The emotes' own sides: clear of a camera, else the same left and right (one side alone was in by a
+  /// rounded corner's worth, and the emotes looked cut short there).
+  private var pickerSides: EdgeInsets {
+    let widest = max(sides.leading, sides.trailing)
+    guard widest <= 40 else { return sides }
+    let even = max(0, widest - 8)
+    return EdgeInsets(top: 0, leading: even, bottom: 0, trailing: even)
+  }
   private var pickerPad: CGFloat { min(safeBottom, 24) }
 
   var body: some View {
@@ -1776,6 +1805,8 @@ struct ChatPanel: View {
           Color.black
         }
       )
+      .padding(.leading, sides.leading)
+      .padding(.trailing, sides.trailing)
       // (Over the messages and no further: part of the stack, a poll taller than the room left
       // over the keyboard pushed the message box under it.)
       .overlay(alignment: .top) {
@@ -1794,13 +1825,17 @@ struct ChatPanel: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
       }
       .clipped()
-      Divider().overlay(Color.white.opacity(0.08))
+      Divider().overlay(Color.hairline)
       if !suggestions.isEmpty {
         suggestionStrip
+          .padding(.leading, sides.leading)
+          .padding(.trailing, sides.trailing)
           .transition(.move(edge: .bottom).combined(with: .opacity))
       }
       VStack(spacing: 0) {
         inputBar.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+          .padding(.leading, sides.leading)
+          .padding(.trailing, sides.trailing)
         if pickerOpen {
           VStack(spacing: 0) {
             // Emotes, or Twitch's GIF keyboard (signed in, in a channel).
@@ -1811,7 +1846,8 @@ struct ChatPanel: View {
               }
               .pickerStyle(.segmented)
               .padding(.horizontal, 10)
-              .padding(.top, 6)
+              .padding(.top, 2)
+              .padding(.bottom, 8)
               .onChange(of: pickerTab) { tab in if tab == 1 { gifKeyboard.prepare(channelID: chat.channel.id) } }
             }
             if pickerTab == 1 {
@@ -1819,9 +1855,10 @@ struct ChatPanel: View {
                 withAnimation(Self.spring) { pickerOpen = false }
               }
             } else {
-              EmotePicker(sections: chat.emoteSections, loaded: chat.emotesLoaded) { insert($0.name) }
+              EmotePicker(sections: chat.emoteSections, loaded: chat.emotesLoaded, surface: surface) { insert($0.name) }
             }
           }
+          .padding(pickerSides)
           .frame(height: pickerHeight)
           .transition(.move(edge: .bottom).combined(with: .opacity))
         }
@@ -1846,6 +1883,10 @@ struct ChatPanel: View {
         guard pickerOpen else { return }
         withAnimation(Self.spring) { pickerOpen = false }
       }
+    }
+    .background(alignment: .bottom) {
+      // (Down to the window's edge, under the home indicator too.)
+      if overVideo, pickerOpen { surface.frame(height: pickerHeight + pickerPad + 64).offset(y: pickerPad) }
     }
     // While the keyboard comes or goes behind the open picker, the box stays on top of whichever
     // is taller.
@@ -1998,7 +2039,7 @@ struct ChatPanel: View {
       withTransaction(transaction) { pickerOpen = true }
       focused = false
     } else {
-      pickerHeight = KeyboardObserver.lastHeight.map { max(140, $0 + 14 - pickerPad) } ?? (compact ? 190 : 280)
+      pickerHeight = KeyboardObserver.lastHeight.map { max(140, $0 + 14 - pickerPad) } ?? (compact ? 228 : 280)
       withAnimation(Self.spring) { pickerOpen = true }
     }
   }
@@ -2175,6 +2216,8 @@ struct EmotePicker: View {
   let sections: [EmoteSection]
   /// Nothing more is coming: with no sections, there are none to show (not still loading).
   var loaded = false
+  /// What it lies on (it has no colour of its own: a shade off chat's, it looked stuck on).
+  var surface: Color = .panel
   var onPick: (NamedEmote) -> Void
 
   var body: some View {
@@ -2195,10 +2238,10 @@ struct EmotePicker: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
-        EmoteGrid(sections: sections, jump: jump, onPick: onPick) { id in
+        EmoteGrid(sections: sections, jump: jump, surface: UIColor(surface), onPick: onPick) { id in
           if id != current { current = id }
         }
-        Divider().overlay(Color.white.opacity(0.08))
+        Divider().overlay(Color.hairline)
         ScrollViewReader { strip in
           ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 2) {
@@ -2225,10 +2268,10 @@ struct EmotePicker: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
               }
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 8)
             .animation(.easeInOut(duration: 0.2), value: current)
           }
-          .frame(height: 38)
+          .frame(height: 46)
           // The strip keeps the section scrolled to in view.
           .onChange(of: current) { id in
             guard let id else { return }
@@ -2237,7 +2280,6 @@ struct EmotePicker: View {
         }
       }
     }
-    .background(Color(white: 0.09))
     .onChange(of: tourState) { state in
       if ScreenTour.requested != nil { ScreenTour.pickerState = state }
     }
@@ -2290,6 +2332,7 @@ struct EmoteGrid: UIViewRepresentable {
 
   let sections: [EmoteSection]
   let jump: Jump
+  var surface = UIColor.black
   var onPick: (NamedEmote) -> Void
   /// The section scrolled to changed (the last whose title has reached the top).
   var onSection: (String) -> Void
@@ -2298,9 +2341,13 @@ struct EmoteGrid: UIViewRepresentable {
 
   func makeUIView(context: Context) -> UICollectionView {
     let coordinator = context.coordinator
-    let layout = UICollectionViewCompositionalLayout { _, environment in
-      Coordinator.section(width: environment.container.effectiveContentSize.width)
-    }
+    // (The view's own width. By the safe area, as it is unless told, iPhone Duo's front screen lost two
+    // columns to its status strip, which the emotes are well clear of.)
+    let configuration = UICollectionViewCompositionalLayoutConfiguration()
+    configuration.contentInsetsReference = .none
+    let layout = UICollectionViewCompositionalLayout(
+      sectionProvider: { _, environment in Coordinator.section(width: environment.container.effectiveContentSize.width) },
+      configuration: configuration)
     let view = UICollectionView(frame: .zero, collectionViewLayout: layout)
     view.backgroundColor = .clear
     view.alwaysBounceVertical = true
@@ -2321,6 +2368,12 @@ struct EmoteGrid: UIViewRepresentable {
     let coordinator = context.coordinator
     coordinator.onPick = onPick
     coordinator.onSection = onSection
+    if coordinator.surface != surface {
+      coordinator.surface = surface
+      for case let title as EmoteGridHeader in view.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader) {
+        title.backgroundColor = surface
+      }
+    }
     coordinator.show(sections)
     if jump.serial != coordinator.jumpSerial {
       coordinator.jumpSerial = jump.serial
@@ -2332,6 +2385,7 @@ struct EmoteGrid: UIViewRepresentable {
     weak var view: UICollectionView?
     var onPick: (NamedEmote) -> Void = { _ in }
     var onSection: (String) -> Void = { _ in }
+    var surface = UIColor.black
     var jumpSerial = 0
     private var sections: [EmoteSection] = []
     /// What the sections were last time (shown again only when that changes).
@@ -2503,6 +2557,7 @@ struct EmoteGrid: UIViewRepresentable {
       let header = collectionView.dequeueReusableSupplementaryView(
         ofKind: kind, withReuseIdentifier: EmoteGridHeader.reuse, for: indexPath) as! EmoteGridHeader
       header.label.text = sections[indexPath.section].title
+      header.backgroundColor = surface
       return header
     }
 
@@ -2639,7 +2694,6 @@ final class EmoteGridHeader: UICollectionReusableView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    backgroundColor = UIColor(white: 0.09, alpha: 0.97)
     let base = UIFont.preferredFont(forTextStyle: .caption1)
     label.font = UIFont.systemFont(ofSize: base.pointSize, weight: .bold)
     label.adjustsFontForContentSizeCategory = false

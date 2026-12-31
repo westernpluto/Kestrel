@@ -18,6 +18,17 @@ var failures = 0
 // (Once, before anything runs: a test's last requests can still be reading them when the next begins.)
 AdFreeProxy.trusted.append("weaver.test")
 AdFreeProxy.extraRelays = ["relay.test"]
+func testHolds() {
+  let playlist = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-DATERANGE:ID=\"stitched-ad-1\"\n#EXTINF:2.000,live\nhttps://a/b.ts\n#EXT-X-TWITCH-PREFETCH:https://a/c.ts\n"
+  for word in ["#EXTM3U", "stitched-ad", "#EXT-X-TWITCH-PREFETCH:", "c.ts\n", "Amazon", "stitched-ae", "#EXTINF", "é", ""] {
+    check(playlist.holds(word) == (word.isEmpty || playlist.contains(word)), "holds \(word)")
+    for line in playlist.split(separator: "\n") { check(line.holds(word) == (word.isEmpty || line.contains(word)), "holds \(word) in \(line)") }
+  }
+  check(!"".holds("a"))
+  check("Привет, stitched-ad 🎉".holds("stitched-ad"))
+  check(("née" as NSString as String).holds("née"))
+}
+
 func testTwitchLinks() {
   check(TwitchLink.channel("Pestily")?.absoluteString == "https://www.twitch.tv/pestily")
   check(TwitchLink.channel("") == nil)
@@ -3715,6 +3726,7 @@ let tests: [() -> Void] = [
   { testRefusedPages() },
   { testRestedPicture() },
   { testTwitchLinks() },
+  { testHolds() },
 ] + stressTests
 switch CommandLine.arguments.dropFirst(2).first {
 case "count":

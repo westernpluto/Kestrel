@@ -313,17 +313,37 @@ struct PlayerKeys: View {
   var mute: () -> Void
   var fullScreen: () -> Void
   var leave: () -> Void
+  /// Up or down a step (on a Mac, whose own volume is everything's).
+  var volume: ((Float) -> Void)?
   @State private var typing = false
+  @State private var held = HeldKeys()
+
+  /// When each key last came in. One held down comes in again and again, and one that opens or closes
+  /// full screen on a Mac can stay "held" though it's been let go: its release is lost as the window
+  /// changes places, and it went in and out of full screen without end.
+  private final class HeldKeys {
+    private var last: [String: Date] = [:]
+    /// Pressed anew: not heard for `gap` seconds.
+    func pressed(_ key: String, gap: TimeInterval) -> Bool {
+      let before = last[key]
+      last[key] = Date()
+      return before.map { Date().timeIntervalSince($0) > gap } ?? true
+    }
+  }
 
   var body: some View {
     ZStack {
       if !typing {
-        key("Play or pause", .space, playPause)
-        key("Mute", "m", mute)
-        key("Full screen", "f", fullScreen)
-        key("Leave full screen or shrink the player", .escape, leave)
+        key("Play or pause", .space) { if held.pressed("space", gap: 0.3) { playPause() } }
+        key("Mute", "m") { if held.pressed("m", gap: 0.3) { mute() } }
+        key("Full screen", "f") { if held.pressed("f", gap: Mac.running ? 1.2 : 0.4) { fullScreen() } }
+        key("Leave full screen or shrink the player", .escape) { if held.pressed("escape", gap: Mac.running ? 1.2 : 0.4) { leave() } }
         key("Back 10 seconds", .leftArrow) { if canSkip() { skip(-10) } }
         key("Forward 10 seconds", .rightArrow) { if canSkip() { skip(10) } }
+        if Mac.running, let volume {
+          key("Louder", .upArrow) { volume(0.1) }
+          key("Quieter", .downArrow) { volume(-0.1) }
+        }
       }
     }
     .frame(width: 0, height: 0)

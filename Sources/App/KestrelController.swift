@@ -467,10 +467,14 @@ final class KestrelController {
         self?.pictureInPictureActive = active
         self?.engine?.screenNote(active ? "window up" : "window gone")
         self?.engine?.windowUp = active
-        if !active { self?.windowClosedMaybeDrop() }
+        if !active {
+          // (The app's picture is on a layer of its own since the way back: the next window opens on it.)
+          self?.pictureInPictureLayerChanged()
+          self?.windowClosedMaybeDrop()
+        }
       }
     }
-    PictureInPictureReturn.shared.watch(controller)
+    PictureInPictureReturn.shared.watch(controller) { [weak engine] in engine?.takePictureHome() }
     pip = controller
     pipDelegate = delegate
     pipLayer = engine.displayLayer
@@ -696,8 +700,19 @@ struct KestrelVideoView: UIViewRepresentable {
   final class LayerView: UIView {
     /// The screen's layers, bottom to top: a retiring layer, a still of its last frame, the
     /// screen's layer, and a still of the Picture in Picture window's last frame on its way back.
-    private let screenHost = LayerHost()
+    private var screenHost = LayerHost()
     private var shown: [CALayer] = []
+    /// What the Picture in Picture window's layer is in (with the card iOS lays over it), under the
+    /// screen's, from when the app has its own picture again until the window's gone.
+    private var windowHost: LayerHost?
+    private var windowPinned = false
+    /// The last picture, over that card, from leaving the app until it has its own picture again.
+    private let awayHost: LayerHost = {
+      let host = LayerHost()
+      host.isUserInteractionEnabled = false
+      host.backgroundColor = .black
+      return host
+    }()
 
     override init(frame: CGRect) {
       super.init(frame: frame)
@@ -751,9 +766,40 @@ struct KestrelVideoView: UIViewRepresentable {
     /// The screen's layers are out in the window.
     var screenLent: Bool { screenHost.superview !== self }
 
-    func show(_ video: AVSampleBufferDisplayLayer, retiring: AVSampleBufferDisplayLayer?, cover: CALayer? = nil, over: CALayer? = nil) {
+    func show(
+      _ video: AVSampleBufferDisplayLayer, retiring: AVSampleBufferDisplayLayer?, cover: CALayer? = nil, over: CALayer? = nil,
+      window: AVSampleBufferDisplayLayer? = nil, away: CALayer? = nil
+    ) {
       CATransaction.begin()
       CATransaction.setDisableActions(true)
+      if let away {
+        if awayHost.superview !== self {
+          awayHost.frame = bounds
+          insertSubview(awayHost, aboveSubview: screenHost)
+        }
+        if away.superlayer !== awayHost.layer {
+          awayHost.layer.sublayers?.forEach { $0.removeFromSuperlayer() }
+          away.frame = awayHost.bounds
+          awayHost.layer.addSublayer(away)
+        }
+      } else if awayHost.superview != nil {
+        awayHost.removeFromSuperview()
+        awayHost.layer.sublayers?.forEach { $0.removeFromSuperlayer() }
+      }
+      if let window, windowHost == nil, window.superlayer === screenHost.layer {
+        // (iOS holds on to that layer where it is, so it stays there: the app's picture goes in a
+        // fresh view over it, see-through until it has a frame.)
+        windowHost = screenHost
+        windowPinned = false
+        screenHost = LayerHost()
+        screenHost.isUserInteractionEnabled = false
+        screenHost.frame = bounds
+        addSubview(screenHost)
+        shown = []
+      } else if window == nil, let old = windowHost {
+        old.removeFromSuperview()
+        windowHost = nil
+      }
       placeStill(over)
       let wanted: [CALayer] = [retiring, cover, video].compactMap { $0 }
       if wanted.map(ObjectIdentifier.init) != shown.map(ObjectIdentifier.init) {
@@ -813,6 +859,21 @@ struct KestrelVideoView: UIViewRepresentable {
       layer.frame = stillView.bounds
     }
 
+    /// The window lands on a small spot in the middle of the picture (see the window's delegate).
+    func pinWindow() {
+      guard let windowHost else { return }
+      windowPinned = true
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      // (No smaller: iOS scales by it as the window sets off, and at 2 points across the whole app was
+      // gone for a frame every few times.)
+      let spot = CGSize(width: 32, height: 18)
+      windowHost.frame = CGRect(
+        x: bounds.midX - spot.width / 2, y: bounds.midY - spot.height / 2, width: spot.width, height: spot.height)
+      windowHost.layoutIfNeeded()
+      CATransaction.commit()
+    }
+
     /// The screen's layers at this view's size now (see `KestrelEngine.refitScreen`).
     func refit() {
       if let still, let window, stillView.superview === window {
@@ -837,6 +898,8 @@ struct KestrelVideoView: UIViewRepresentable {
       CATransaction.setDisableActions(true)
       screenHost.frame = bounds
       for layer in shown { layer.frame = bounds }
+      if !windowPinned { windowHost?.frame = bounds }
+      if awayHost.superview != nil { awayHost.frame = bounds }
       CATransaction.commit()
     }
   }
@@ -850,13 +913,14 @@ struct KestrelVideoView: UIViewRepresentable {
 
   func updateUIView(_ view: LayerView, context: Context) {
     let engine = self.engine
-    view.show(engine.displayLayer, retiring: engine.retiringLayer, cover: engine.coverLayer, over: engine.handbackCover)
+    view.show(engine.displayLayer, retiring: engine.retiringLayer, cover: engine.coverLayer, over: engine.handbackCover, window: engine.windowLayer, away: engine.awayStill)
+    engine.pinWindowSpot = { [weak view] in view?.pinWindow() }
     engine.describeScreen = { [weak view] in view?.screenDescription ?? "no video view" }
     engine.refitScreen = { [weak view] in view?.refit() }
     engine.screenView = view
     engine.onScreenLayers = { [weak view, weak engine] in
       guard let view, let engine else { return }
-      view.show(engine.displayLayer, retiring: engine.retiringLayer, cover: engine.coverLayer, over: engine.handbackCover)
+      view.show(engine.displayLayer, retiring: engine.retiringLayer, cover: engine.coverLayer, over: engine.handbackCover, window: engine.windowLayer, away: engine.awayStill)
     }
     let gravity: AVLayerVideoGravity = fill ? .resizeAspectFill : .resizeAspect
     for layer in [engine.displayLayer, engine.retiringLayer].compactMap({ $0 }) where layer.videoGravity != gravity {
@@ -896,6 +960,7 @@ final class KestrelPictureInPicture: NSObject, AVPictureInPictureSampleBufferPla
   // window, and is caught up where it is (not replaced: the window holds that layer).
   func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
     MainActor.assumeIsolated {
+      if UIApplication.shared.applicationState != .active { controller?.engine?.coverWindowSpot() }
       controller?.engine?.screenInPictureInPicture = true
       controller?.engine?.screenNote("opens from: \(controller?.engine?.describeScreen?() ?? "?")\(AppModel.shared.playerMinimized ? " (mini player)" : "")")
     }
@@ -920,14 +985,15 @@ final class KestrelPictureInPicture: NSObject, AVPictureInPictureSampleBufferPla
     _ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error
   ) {
     MainActor.assumeIsolated {
-      controller?.engine?.screenInPictureInPicture = false
+      controller?.engine?.pictureInPictureEnded()
       ActivityLog.shared.add("Picture in Picture didn't start: \(error.localizedDescription)")
     }
   }
 
-  // On the way back into the app: the picture as it is. (A still of the window's last frame over
-  // it didn't help: iOS blacks out the picture's spot for 3 frames as the window goes, over
-  // anything the app shows there, and the still only froze the picture for half a second.)
+  // On the way back into the app: the app's own picture first, playing where the window's going; then
+  // the window lands on a small spot in the middle of it. (iOS blacks the window out for about five
+  // frames before it's gone, over anything the app shows there: at full size, that was the whole
+  // picture flashing black. On the spot, there's nothing to see.)
   func pictureInPictureController(
     _ pictureInPictureController: AVPictureInPictureController,
     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
@@ -937,8 +1003,27 @@ final class KestrelPictureInPicture: NSObject, AVPictureInPictureSampleBufferPla
       if let engine = controller?.engine {
         engine.screenNote("window asks for the picture")
         engine.screenNote("lands on: \(engine.describeScreen?() ?? "?")\(AppModel.shared.playerMinimized ? " (mini player)" : "")")
+        land(engine, until: Date().addingTimeInterval(1.2), completionHandler)
+        return
       }
       completionHandler(true)
+    }
+  }
+
+  /// (Opened from the window itself, the app's asked before it's awake: a moment is given for that.)
+  @MainActor private func land(_ engine: KestrelEngine, until limit: Date, _ done: @escaping (Bool) -> Void) {
+    if engine.takePictureHome() {
+      engine.whenPictureIsHome(within: 0.4) { [weak engine] in
+        engine?.pinWindowSpot?()
+        // (Once that's on screen.)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { done(true) }
+      }
+    } else if UIApplication.shared.applicationState != .active, Date() < limit {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 30) { [weak self] in
+        MainActor.assumeIsolated { if let self { self.land(engine, until: limit, done) } else { done(true) } }
+      }
+    } else {
+      done(true)
     }
   }
 

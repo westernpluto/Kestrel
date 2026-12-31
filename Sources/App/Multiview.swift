@@ -478,9 +478,19 @@ struct MultiviewScreen: View {
   /// gone, the streams carrying on in the model.
   var body: some View {
     GeometryReader { geometry in
-      let size = geometry.size
-      expanded(size: size, safeBottom: geometry.safeAreaInsets.bottom, crease: Self.crease(geometry))
-        .frame(width: size.width, height: size.height, alignment: .topLeading)
+      // iPhone Duo's front screen, held upright: the status strip down its side is empty while this is
+      // up (the status bar's hidden), so the pictures and chat take the whole width, as the player does.
+      // Only the buttons keep clear of the camera in it.
+      let sides = geometry.safeAreaInsets
+      let upright = geometry.size.width < geometry.size.height && !OrientationLock.isLarge(geometry.size)
+      let left = upright && sides.leading > PlayerLayout.cornerStripWidth ? sides.leading : 0
+      let right = upright && sides.trailing > PlayerLayout.cornerStripWidth ? sides.trailing : 0
+      let size = CGSize(width: geometry.size.width + left + right, height: geometry.size.height)
+      expanded(
+        size: size, safeBottom: sides.bottom, crease: Self.crease(geometry), barSides: EdgeInsets(top: 0, leading: left, bottom: 0, trailing: right)
+      )
+      .frame(width: size.width, height: size.height, alignment: .topLeading)
+      .offset(x: -left)
     }
     .ignoresSafeArea(.keyboard)
     .background(Color.black.ignoresSafeArea())
@@ -565,7 +575,7 @@ struct MultiviewScreen: View {
   // MARK: On screen
 
   @ViewBuilder
-  private func expanded(size: CGSize, safeBottom: CGFloat, crease: CGRect?) -> some View {
+  private func expanded(size: CGSize, safeBottom: CGFloat, crease: CGRect?, barSides: EdgeInsets) -> some View {
     let landscape = size.width > size.height
     let bar: CGFloat = landscape ? 40 : 44
     let showChat = chatShown && model.chat != nil
@@ -704,6 +714,7 @@ struct MultiviewScreen: View {
 
       // Over the pictures, fading with the rest of the controls.
       topBar
+        .padding(barSides)
         .frame(width: areas.grid.width, height: bar)
         .background(
           LinearGradient(colors: [.black.opacity(0.75), .black.opacity(0)], startPoint: .top, endPoint: .bottom)
@@ -828,6 +839,14 @@ struct MultiviewScreen: View {
           chat: CGRect(x: 0, y: height + 1, width: size.width, height: max(0, size.height - height - 1 + safeBottom)))
       }
     }
+    // Four on a phone: two by two rather than one narrow column. Each picture's a tenth narrower, but they
+    // fill the width (there was as much black beside the column as picture in it) and chat has twice the room.
+    let square = (size.width * 9 / 16).rounded(.up)
+    if count == 4, !focus, square < limit, let single = rects.first, size.width / 2 >= single.width * 0.8 {
+      return Areas(
+        grid: CGRect(x: 0, y: 0, width: size.width, height: square),
+        chat: CGRect(x: 0, y: square + 1, width: size.width, height: max(0, size.height - square - 1 + safeBottom)))
+    }
     let used = rects.isEmpty ? min(limit, (size.width * 9 / 16).rounded()) : (rects.map(\.maxY).max() ?? 0) - (rects.map(\.minY).min() ?? 0)
     let gridHeight = max(100, min(limit, used))
     return Areas(
@@ -949,6 +968,7 @@ struct MultiviewScreen: View {
       barButton("xmark", label: "Close multi-view") { app.closeMultiview() }
     }
     .padding(.horizontal, 6)
+    .padding(Mac.windowButtons)
     .foregroundColor(.white)
   }
 
@@ -977,11 +997,11 @@ struct MultiviewScreen: View {
       .frame(height: 28)
       Divider().overlay(Color.white.opacity(0.08))
       ChatPanel(
-        chat: chat, bottomInset: bottomInset, keyboardUp: keyboard.overlap > 0, safeBottom: safeBottom, compact: true, active: true
+        chat: chat, bottomInset: bottomInset, keyboardUp: keyboard.overlap > 0, safeBottom: safeBottom, compact: true, active: true, surface: .panel
       )
       .id(chat.channel.id)
     }
-    .background(Color(white: 0.07))
+    .background(Color.panel)
   }
 
   private var emptyState: some View {

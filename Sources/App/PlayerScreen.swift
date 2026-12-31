@@ -127,7 +127,7 @@ struct AirPlayButton: UIViewRepresentable {
   func makeUIView(context: Context) -> AVRoutePickerView {
     let view = AVRoutePickerView()
     view.tintColor = .white
-    view.activeTintColor = UIColor(red: 0.16, green: 0.78, blue: 0.72, alpha: 1)
+    view.activeTintColor = .accentTeal
     view.prioritizesVideoDevices = true
     return view
   }
@@ -152,10 +152,35 @@ enum OrientationLock {
   private static var forced: UIInterfaceOrientationMask?
   private static var observer: NSObjectProtocol?
 
+  private static var sizeKnown = false
+  private static var awayTokens: [NSObjectProtocol] = []
+  /// In the background, or only just back from it: sizes then aren't to be trusted.
+  private static var unsettled = false
+
   /// The window's size (it changes when iPhone Duo is opened or closed).
   static func windowSizeChanged(_ size: CGSize) {
     guard size.width > 0, size.height > 0 else { return }
+    if awayTokens.isEmpty {
+      let center = NotificationCenter.default
+      awayTokens = [
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in unsettled = true },
+        center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+          // (By the window as it is now, for one that got bigger; the rest once it has settled.)
+          windowSizeChanged(AppWindow.bounds.size)
+          DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+            guard UIApplication.shared.applicationState != .background else { return }
+            unsettled = false
+            windowSizeChanged(AppWindow.bounds.size)
+          }
+        },
+      ]
+    }
     let large = isLarge(size)
+    // Away, iOS lays the app out at sizes it's never shown at, for its pictures in the app switcher
+    // (951x553 on iPhone Duo unfolded and held sideways). Taken for a phone's, that one locked the app
+    // upright, to be turned back as it opened again. (Bigger, it's real: iPhone Duo was unfolded.)
+    guard large || !sizeKnown || !unsettled else { return }
+    sizeKnown = true
     guard large != largeWindow else { return }
     largeWindow = large
     forced = nil
@@ -1406,7 +1431,7 @@ struct PlayerScreen: View {
         even.trailing = side
         return even
       }()
-      let layoutInsets = large && landscape ? EdgeInsets(top: 0, leading: 0, bottom: insets.bottom, trailing: 0) : steadyInsets
+      let layoutInsets = large && (landscape || Mac.running) ? EdgeInsets(top: 0, leading: 0, bottom: insets.bottom, trailing: 0) : steadyInsets
       let layoutSafe = CGSize(
         width: screenWidth - layoutInsets.leading - layoutInsets.trailing,
         height: screenHeight - layoutInsets.top - layoutInsets.bottom)
@@ -1433,8 +1458,11 @@ struct PlayerScreen: View {
             title: "Chat over video", systemImage: "rectangle.righthalf.inset.filled",
             onImage: "rectangle.righthalf.inset.filled", isOn: chatOverVideo, chatOverVideo: true))
         : nil
-      // (Phone landscape can't shrink; a large window's full screen can, under the finger.)
-      let progress = layout.fullScreen && !layout.large ? 0 : (dragProgress ?? (app.playerMinimized ? 1 : 0))
+      // (Phone landscape can't be pulled down; a large window's full screen can. In the mini player it's
+      // in the mini player, whatever the window: at a passing phone's size, iPhone Duo coming back
+      // unfolded and sideways, the full player opened over the app, black.)
+      let progress = app.playerMinimized
+        ? (dragProgress ?? 1) : layout.fullScreen && !layout.large ? 0 : (dragProgress ?? 0)
       // In window coordinates, moved into the safe area's.
       let mini = MiniCorner.frame(
         window: CGSize(width: screenWidth, height: screenHeight),
@@ -1510,7 +1538,7 @@ struct PlayerScreen: View {
 
         sidePanel(layout, keyboardUp: keyboard.overlap > 0, safeBottom: layoutInsets.bottom)
           .frame(width: layout.panel.width, height: layout.panel.height)
-          .background(layout.chatOverlay ? Color.black.opacity(0.55) : landscape ? Color(white: 0.07) : Color.black)
+          .background(layout.chatOverlay ? Color.black.opacity(0.55) : landscape ? Color.panel : Color.black)
           .overlay(alignment: .top) {
             if !landscape { Divider().overlay(Color.white.opacity(0.08)) }
           }
@@ -1549,7 +1577,7 @@ struct PlayerScreen: View {
         PlayerVideoArea(
           model: model, landscape: layout.fullScreen, chatOpen: chatOpen, controlInsets: progress == 0 ? layout.controls : EdgeInsets(),
           pictureInsets: progress == 0 ? layout.pictureInsets : EdgeInsets(),
-          topBarExtra: layout.topBarExtra, bottomRowExtra: layout.bottomRowExtra,
+          topBarExtra: Mac.running ? Mac.windowButtons : layout.topBarExtra, bottomRowExtra: layout.bottomRowExtra,
           chromeVisible: progress == 0, minimized: app.playerMinimized, chatOnLeft: layout.chatOnLeft,
           sideChat: layout.large && layout.landscape,
           largeWindow: layout.large,
@@ -1617,8 +1645,10 @@ struct PlayerScreen: View {
         if progress == 0, !folded {
           PlayerKeys(
             canSkip: { model.canSkipBack }, playPause: model.togglePause, skip: model.skip, mute: model.toggleMute,
-            fullScreen: layout.fullScreen ? exitFullScreen : enterFullScreen,
-            leave: layout.fullScreen ? exitFullScreen : minimize)
+            // (Asked when pressed. A key goes on doing what it did when it was first set up: chosen here,
+            // F went into full screen and never out, and Esc shrank the player instead.)
+            fullScreen: { inFullScreen ? exitFullScreen() : enterFullScreen() },
+            leave: { inFullScreen ? exitFullScreen() : minimize() }, volume: model.changeVolume)
         }
 
         // A raid by this channel: counting down, or offered (over the video, or the offline strip).
@@ -1784,7 +1814,12 @@ struct PlayerScreen: View {
   }
 
   /// The app is laid out in a large window (as `body` goes by it).
+  private var inFullScreen: Bool {
+    OrientationLock.largeWindow ? largeFullScreen : InterfaceOrientationObserver.sceneLandscape ?? false
+  }
+
   private func enterFullScreen() {
+    Mac.setFullScreen(true)
     if OrientationLock.largeWindow {
       dismissKeyboard()
       withAnimation(Self.spring) { largeFullScreen = true }
@@ -1794,6 +1829,7 @@ struct PlayerScreen: View {
   }
 
   private func exitFullScreen() {
+    Mac.setFullScreen(false)
     if OrientationLock.largeWindow {
       withAnimation(Self.spring) { largeFullScreen = false }
     } else {
@@ -1866,10 +1902,12 @@ struct PlayerScreen: View {
   private func sidePanel(_ layout: PlayerLayout, keyboardUp: Bool, safeBottom: CGFloat) -> some View {
     ChatPanel(
       chat: chat, bottomInset: layout.panelPadding.bottom, keyboardUp: keyboardUp, safeBottom: safeBottom,
-      compact: layout.landscape && !layout.large, active: !app.playerMinimized)
+      compact: layout.landscape && !layout.large, active: !app.playerMinimized,
+      // (Over the video, what's typed with is on a panel of its own: emotes on a moving picture can't be
+      // told apart.)
+      surface: layout.chatOverlay || layout.landscape ? .panel : .black, overVideo: layout.chatOverlay,
+      sides: EdgeInsets(top: 0, leading: layout.panelPadding.leading, bottom: 0, trailing: layout.panelPadding.trailing))
       .padding(.top, layout.panelPadding.top)
-      .padding(.leading, layout.panelPadding.leading)
-      .padding(.trailing, layout.panelPadding.trailing)
   }
 
   /// Drag the line between video and chat to make chat wider or narrower.

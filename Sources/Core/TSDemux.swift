@@ -935,7 +935,7 @@ struct LiveSegmentPlanner {
     var pendingDuration = 2.0
     var prefetch: [String] = []
     var map: String?
-    let cut = text.contains(LowLatencyPlaylist.cutTag)
+    let cut = text.holds(LowLatencyPlaylist.cutTag)
     for raw in HLS.lines(text) {
       let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
       if line.hasPrefix("#EXT-X-MAP:") {

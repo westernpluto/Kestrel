@@ -100,8 +100,11 @@ private struct ChannelTop: View {
   private var about: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack(spacing: 14) {
-        Avatar(url: channel.profileImageURL, size: 72)
-          .overlay(Circle().stroke(page?.stream == nil ? Color.clear : Color.liveRed, lineWidth: 2.5).padding(-4))
+        // (Live, the ring is the 72 points across, in line with everything under it.)
+        let live = page?.stream != nil
+        Avatar(url: channel.profileImageURL, size: live ? 63 : 72)
+          .overlay(Circle().strokeBorder(live ? Color.liveRed : .clear, lineWidth: 2.5).padding(-4.5))
+          .frame(width: 72, height: 72)
         VStack(alignment: .leading, spacing: 3) {
           Text(channel.name).font(.title2.weight(.bold)).lineLimit(1).minimumScaleFactor(0.6)
           if let facts { Text(facts).font(.subheadline).foregroundColor(.secondary).lineLimit(2) }
@@ -225,6 +228,8 @@ struct VideoRow: View {
           Text("Still being made").font(.caption2.weight(.semibold))
         }
         .foregroundColor(.white.opacity(0.55))
+        // (Up from its length, in the corner.)
+        .padding(.bottom, card ? 0 : 14)
       }
     } else {
       RemoteImage(url: TwitchAPI.image(video.previewURL, width: card ? 640 : 320, height: card ? 360 : 180))

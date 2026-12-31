@@ -4,6 +4,7 @@ build/
 vendor/
 build-tv/
 build-sim/
+build-mac/
 dist/
 
 # Signing keys never go in the repository.

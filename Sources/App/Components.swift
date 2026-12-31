@@ -82,6 +82,26 @@ func detachedRefresh(_ work: @escaping @MainActor () async -> Void) async {
 /// A list of rows with the system's pull to refresh (the same spinner and spring-back as other
 /// apps; a SwiftUI scroll view's version stuttered and left gaps). It tells what's inside how wide
 /// it is, so wide screens (iPhone Duo's inner display, iPad) get tiles in columns.
+/// Inside a page of a paged TabView: the band iOS lays along the top of the pager (iOS 26 on) goes. It's
+/// the pager's own, out of SwiftUI's reach.
+struct PagerEdgeEffectOff: UIViewRepresentable {
+  func makeUIView(context: Context) -> Probe { Probe() }
+  func updateUIView(_ view: Probe, context: Context) {}
+
+  final class Probe: UIView {
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      isUserInteractionEnabled = false
+      guard window != nil, #available(iOS 26, *) else { return }
+      var above = superview
+      while let view = above {
+        (view as? UIScrollView)?.topEdgeEffect.isHidden = true
+        above = view.superview
+      }
+    }
+  }
+}
+
 struct FeedList<Content: View>: View {
   var refresh: @MainActor () async -> Void
   @ViewBuilder var content: () -> Content
@@ -94,6 +114,7 @@ struct FeedList<Content: View>: View {
       MiniPlayerSpacer()
     }
     .listStyle(.plain)
+    .blackPage()
     .environment(\.defaultMinListRowHeight, 1)
     .environment(\.feedWidth, width)
     .environment(\.feedFoldGap, foldGap)
@@ -621,8 +642,8 @@ struct TagChip: View {
       .fixedSize()
       .padding(.horizontal, 7)
       .padding(.vertical, 3)
-      .background(Color(white: 0.17), in: Capsule())
-      .foregroundColor(Color(white: 0.82))
+      .background(Color.chip, in: Capsule())
+      .foregroundColor(.chipText)
   }
 }
 

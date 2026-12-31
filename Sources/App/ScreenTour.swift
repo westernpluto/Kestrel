@@ -51,11 +51,16 @@ enum SampleAccount {
 
 enum ScreenTour {
   static var requested: String? { UserDefaults.standard.string(forKey: "KestrelShow") }
+  /// `-KestrelMuted YES`: streams start muted (for a run on a Mac somebody's using).
+  static let muted = UserDefaults.standard.bool(forKey: "KestrelMuted")
 
   @MainActor
   static func run() async {
     // `-KestrelLogEcho YES`: the activity log is printed too (read with `simctl launch --console-pty`).
-    if UserDefaults.standard.bool(forKey: "KestrelLogEcho") { ActivityLog.shared.echo = true }
+    if UserDefaults.standard.bool(forKey: "KestrelLogEcho") {
+      ActivityLog.shared.echo = true
+      setvbuf(stdout, nil, _IOLBF, 0)
+    }
     guard let screen = requested else { return }
     // `-KestrelSleepIn 20`: the sleep timer, in seconds (its menu starts at 15 minutes).
     let sleep = UserDefaults.standard.double(forKey: "KestrelSleepIn")
@@ -158,7 +163,13 @@ enum ScreenTour {
           frame(screen, index)
         }
       case "mini": withAnimation { app.playerMinimized = true }
-      case "emotes": NotificationCenter.default.post(name: openEmotes, object: nil)
+      case "emotes":
+        // (`-KestrelSideways YES`: the same, held sideways.)
+        if UserDefaults.standard.bool(forKey: "KestrelSideways") {
+          OrientationLock.force(.landscape)
+          try? await Task.sleep(nanoseconds: 1_500_000_000)
+        }
+        NotificationCenter.default.post(name: openEmotes, object: nil)
       case "emotes-scroll", "emotes-scroll-back", "emotes-pick-scroll":
         NotificationCenter.default.post(name: openEmotes, object: nil)
         // Until the emotes have come (up to 75 s: slow on the simulator job), then a moment for them to settle.

@@ -541,7 +541,7 @@ struct RecordingsView: View {
         }
       } footer: {
         if !store.recordings.isEmpty {
-          Text("\(Self.size(store.totalBytes)) on this \(UIDevice.current.model). Swipe one left to delete it.")
+          Text("\(Self.size(store.totalBytes)) on this \(Mac.deviceName). Swipe one left to delete it.")
         }
       }
 
@@ -565,7 +565,7 @@ struct RecordingsView: View {
           }
         }
         Toggle("Keep going in the background", isOn: $auto.runInBackground)
-        Toggle("Use mobile data", isOn: $auto.onMobileData)
+        if !Mac.running { Toggle("Use mobile data", isOn: $auto.onMobileData) }
       } header: {
         Text("Auto-record")
       } footer: {
@@ -586,6 +586,7 @@ struct RecordingsView: View {
       }
       MiniPlayerSpacer()
     }
+    .blackPage()
     .navigationTitle("Recordings")
     .onAppear { store.reload() }
     // (A stream asked for from inside the recording starts once it has gone: see "Watch live".)
@@ -818,7 +819,7 @@ struct RecordingPlayerScreen: View {
         .ignoresSafeArea()
         .allowsHitTesting(false)
       VStack(spacing: 0) {
-        topBar
+        topBar.padding(Mac.windowButtons)
         Spacer(minLength: 0)
         bottomBar
       }

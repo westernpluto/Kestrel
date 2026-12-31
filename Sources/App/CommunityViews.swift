@@ -982,6 +982,7 @@ struct DropsView: View {
       }
       Section { MiniPlayerSpacer() }
     }
+    .blackPage()
     .navigationTitle("Drops")
     .refreshable { await watcher.refresh(claim: settings.autoClaimDrops) }
     .task { await watcher.refresh(claim: settings.autoClaimDrops) }

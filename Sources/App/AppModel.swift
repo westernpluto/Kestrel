@@ -608,4 +608,21 @@ enum Format {
 extension Color {
   static let accentTeal = Color(red: 0.16, green: 0.78, blue: 0.72)
   static let liveRed = Color(red: 0.92, green: 0.20, blue: 0.27)
+
+  // The app's greys, each with one job (there were a dozen near-alike ones, a shade apart side by side).
+  /// Chat beside the video.
+  static let panel = Color(white: 0.07)
+  /// A card on the page (a grouped list's own colour).
+  static let card = Color(white: 0.11)
+  /// A tag, and its words.
+  static let chip = Color(white: 0.17)
+  static let chipText = Color(white: 0.82)
+  /// What's typed in, and the round buttons beside it.
+  static let field = Color.white.opacity(0.08)
+  /// Between parts of a panel.
+  static let hairline = Color.white.opacity(0.08)
+}
+
+extension UIColor {
+  static let accentTeal = UIColor(red: 0.16, green: 0.78, blue: 0.72, alpha: 1)
 }

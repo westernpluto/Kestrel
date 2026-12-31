@@ -28,6 +28,9 @@ enum SecretStore {
     item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
     if SecItemAdd(item as CFDictionary, nil) != errSecSuccess {
       try? data.write(to: fallbackURL(account), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+      // (On a Mac, where that encrypts nothing: for this user's eyes only. A Mac app without a paid
+      // signing identity has no Keychain.)
+      try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fallbackURL(account).path)
     }
   }
 

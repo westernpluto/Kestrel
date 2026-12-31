@@ -18,19 +18,38 @@ struct BrowseView: View {
           paginator: streams, ending: "Twitch only sends the start of this list. Pick a category to see more.",
           onward: ("See categories", { withAnimation(.easeInOut(duration: 0.3)) { mode = .categories } }))
       }
+      .background(PagerEdgeEffectOff())
       .tag(Mode.live)
       FeedList(refresh: { [categories] in await categories.refresh() }) {
         CategoryRows(paginator: categories)
       }
+      .background(PagerEdgeEffectOff())
       .tag(Mode.categories)
     }
     .tabViewStyle(.page(indexDisplayMode: .never))
     // (A paged TabView cuts its pages off at the safe area: the feed ended in a hard edge above the
     // tab bar and under the buttons at the top, where every other list runs on underneath them.)
     .ignoresSafeArea(.container, edges: .vertical)
+    // (Nor can the bar tell what's under it in here: it stayed a grey box the whole time, cut off beside
+    // iPhone Duo's status strip. The feed fades out under the buttons instead, as in the other lists.)
+    .toolbarBackground(.hidden, for: .navigationBar)
+    .overlay(alignment: .top) {
+      GeometryReader { proxy in
+        LinearGradient(
+          stops: [.init(color: .black.opacity(0.9), location: 0), .init(color: .black.opacity(0.65), location: 0.6), .init(color: .clear, location: 1)],
+          startPoint: .top, endPoint: .bottom
+        )
+        .frame(height: proxy.safeAreaInsets.top + 12)
+        .ignoresSafeArea()
+      }
+      .allowsHitTesting(false)
+    }
     .toolbar {
       ToolbarItem(placement: .navigationBarTrailing) {
-        if mode == .live { StreamFilterMenu(filter: filter, inCategory: false) }
+        if mode == .live { StreamFilterMenu(filter: filter, inCategory: false, part: Mac.running ? .sort : .both) }
+      }
+      ToolbarItem(placement: .navigationBarTrailing) {
+        if Mac.running, mode == .live { StreamFilterMenu(filter: filter, inCategory: false, part: .languages) }
       }
       ToolbarItem(placement: .principal) {
         Picker("Browse", selection: $mode.animation(.easeInOut(duration: 0.3))) {
@@ -163,7 +182,10 @@ struct CategoryView: View {
     }
     .scrolledTitle(category.name, shown: pastHeader)
     .toolbar {
-      ToolbarItem(placement: .navigationBarTrailing) { StreamFilterMenu(filter: filter, inCategory: true) }
+      ToolbarItem(placement: .navigationBarTrailing) { StreamFilterMenu(filter: filter, inCategory: true, part: Mac.running ? .sort : .both) }
+      ToolbarItem(placement: .navigationBarTrailing) {
+        if Mac.running { StreamFilterMenu(filter: filter, inCategory: true, part: .languages) }
+      }
     }
     .onChange(of: filter.version) { _ in Task { await streams.refresh() } }
     .task { if streams.items.isEmpty { await streams.refresh() } }
@@ -402,7 +424,7 @@ struct SearchView: View {
             .listRowInsets(EdgeInsets(top: 10, leading: 3, bottom: 10, trailing: 3))
             .listRowBackground(Color.clear)
           } header: {
-            Text("Popular categories")
+            Text("Popular categories").font(.headline)
           }
         } else if let error = model.topError {
           ErrorBanner(message: error) { Task { await model.loadTop(force: true) } }
@@ -415,6 +437,7 @@ struct SearchView: View {
       Section { MiniPlayerSpacer() }
     }
     .listStyle(.insetGrouped)
+    .blackPage()
     .environment(\.defaultMinListRowHeight, 1)
     .background(
       GeometryReader { proxy in
@@ -456,7 +479,7 @@ struct SearchView: View {
       .listRowInsets(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14))
     } header: {
       HStack(spacing: 16) {
-        Text("Recent")
+        Text("Recent").font(.headline)
         Spacer()
         if editingRecent {
           Button("Clear all", role: .destructive) {
@@ -911,7 +934,7 @@ struct FollowingView: View {
         Image(systemName: "chevron.right").foregroundColor(.secondary)
       }
       .padding(14)
-      .background(Color(white: 0.11), in: RoundedRectangle(cornerRadius: 12))
+      .background(Color.card, in: RoundedRectangle(cornerRadius: 12))
     }
     .buttonStyle(.plain)
   }
@@ -1048,44 +1071,57 @@ struct StreamFilterMenu: View {
   /// A category's list (it can also sort by recently started).
   var inCategory: Bool
 
+  /// A Mac's title bar takes one button to an item (the second went missing): there they're separate.
+  enum Part { case both, sort, languages }
+  var part = Part.both
+
   var body: some View {
-    HStack(spacing: 14) {
-      Menu {
-        Picker("Sort by", selection: $filter.sort) {
-          ForEach(StreamFilter.Sort.allCases.filter { inCategory || $0 != .recent }, id: \.self) { Text($0.title).tag($0) }
-        }
-      } label: {
-        Image(systemName: filter.sort == .viewers ? "arrow.up.arrow.down.circle" : "arrow.up.arrow.down.circle.fill")
+    switch part {
+    case .both: HStack(spacing: 14) { sortMenu; languageMenu }
+    case .sort: sortMenu
+    case .languages: languageMenu
+    }
+  }
+
+  private var sortMenu: some View {
+    Menu {
+      Picker("Sort by", selection: $filter.sort) {
+        ForEach(StreamFilter.Sort.allCases.filter { inCategory || $0 != .recent }, id: \.self) { Text($0.title).tag($0) }
       }
-      .accessibilityLabel("Sort")
-      Menu {
+    } label: {
+      Image(systemName: filter.sort == .viewers ? "arrow.up.arrow.down.circle" : "arrow.up.arrow.down.circle.fill")
+    }
+    .accessibilityLabel("Sort")
+  }
+
+  private var languageMenu: some View {
+    Menu {
+      Button {
+        filter.languages = []
+      } label: {
+        if filter.languages.isEmpty { Label("All languages", systemImage: "checkmark") } else { Text("All languages") }
+      }
+      // Picked ones first, then the rest by name.
+      let ordered = StreamFilter.languageCodes.sorted {
+        let a = filter.languages.contains($0), b = filter.languages.contains($1)
+        return a != b ? a : StreamFilter.name(of: $0) < StreamFilter.name(of: $1)
+      }
+      ForEach(ordered, id: \.self) { code in
         Button {
-          filter.languages = []
+          if filter.languages.contains(code) { filter.languages.remove(code) } else { filter.languages.insert(code) }
         } label: {
-          if filter.languages.isEmpty { Label("All languages", systemImage: "checkmark") } else { Text("All languages") }
-        }
-        // Picked ones first, then the rest by name.
-        let ordered = StreamFilter.languageCodes.sorted {
-          let a = filter.languages.contains($0), b = filter.languages.contains($1)
-          return a != b ? a : StreamFilter.name(of: $0) < StreamFilter.name(of: $1)
-        }
-        ForEach(ordered, id: \.self) { code in
-          Button {
-            if filter.languages.contains(code) { filter.languages.remove(code) } else { filter.languages.insert(code) }
-          } label: {
-            if filter.languages.contains(code) {
-              Label(StreamFilter.name(of: code), systemImage: "checkmark")
-            } else {
-              Text(StreamFilter.name(of: code))
-            }
+          if filter.languages.contains(code) {
+            Label(StreamFilter.name(of: code), systemImage: "checkmark")
+          } else {
+            Text(StreamFilter.name(of: code))
           }
         }
-      } label: {
-        Image(systemName: "globe").foregroundColor(filter.languages.isEmpty ? .accentTeal : .liveRed)
       }
-      .accessibilityLabel("Languages")
-      .accessibilityValue(languageSummary)
+    } label: {
+      Image(systemName: "globe").foregroundColor(filter.languages.isEmpty ? .accentTeal : .liveRed)
     }
+    .accessibilityLabel("Languages")
+    .accessibilityValue(languageSummary)
   }
 
   private var languageSummary: String {

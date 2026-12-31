@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests Kestrel, builds the iPhone (with its watch app) and Apple TV apps on this Mac, and puts them
+# Tests Kestrel, builds the iPhone (with its watch app), Mac and Apple TV apps on this Mac, and puts them
 # on GitHub as the latest testing build. Nothing runs on GitHub. Nothing is pushed or uploaded
 # unless every test passes and every app builds.
 #   ./publish.sh             test, build, push testing and publish
@@ -34,16 +34,18 @@ export VERSION="1.0.$BUILD_NUMBER"
 GITHUB_SHA="$(git rev-parse HEAD)"
 export GITHUB_SHA
 
-echo "==> Kestrel $VERSION: tests, iPhone and Apple TV at once (a few minutes)"
+echo "==> Kestrel $VERSION: tests, iPhone, Mac and Apple TV at once (a few minutes)"
 rm -rf dist
 mkdir -p dist/logs
 ./Tests/run.sh > dist/logs/tests.log 2>&1 & TESTS=$!
 ./build.sh > dist/logs/iphone.log 2>&1 & IPHONE=$!
 ./build-tv.sh > dist/logs/tv.log 2>&1 & TV=$!
+./build-mac.sh > dist/logs/mac.log 2>&1 & MAC=$!
 BAD=""
 wait $TESTS || BAD="$BAD tests"
 wait $IPHONE || BAD="$BAD iphone"
 wait $TV || BAD="$BAD tv"
+wait $MAC || BAD="$BAD mac"
 tail -1 dist/logs/tests.log
 for part in $BAD; do
   echo "--- $part (all of it: dist/logs/$part.log)"
@@ -52,7 +54,7 @@ done
 [ -z "$BAD" ] || fail "failed:$BAD."
 # (build.sh carries on without the watch app if that doesn't build.)
 [ -d build/Payload/Kestrel.app/Watch/KestrelWatch.app ] || fail "the watch app didn't build (dist/logs/iphone.log)."
-for app in build/Payload/Kestrel.app build-tv/Payload/Kestrel.app; do
+for app in build/Payload/Kestrel.app build-tv/Payload/Kestrel.app build-mac/Kestrel.app; do
   # (Read whole first: a pipe that grep closes early counts as a failure.)
   signature="$(codesign -dvv "$app" 2>&1)" || fail "$app has no valid signature."
   case "$signature" in
@@ -63,6 +65,11 @@ for app in build/Payload/Kestrel.app build-tv/Payload/Kestrel.app; do
 done
 cp build/Kestrel.ipa dist/Kestrel.ipa
 cp build-tv/Kestrel-tv.ipa dist/Kestrel-TV.ipa
+# (Never without its sandbox: outside it, "Reset Kestrel" and everything else would be loose in the
+# person's own folders.)
+entitlements="$(codesign -d --entitlements - build-mac/Kestrel.app 2>/dev/null)"
+case "$entitlements" in *com.apple.security.app-sandbox*) ;; *) fail "the Mac app isn't sandboxed." ;; esac
+cp build-mac/Kestrel-Mac.zip dist/Kestrel-Mac.zip
 
 # What changed in the apps since the last testing build.
 notes() { git log --no-merges --format='%s%n%n%b' "$@" -- Sources Resources | grep -v -e '^Co-Authored-By:' -e '^Claude-Session:' -e '^\[skip ci\]$' | cat -s; }
@@ -77,6 +84,7 @@ python3 .github/altstore-source.py "$VERSION" "$BUILD_NUMBER" dist/Kestrel.ipa "
   echo "| File | For |"
   echo "|---|---|"
   echo "| \`Kestrel.ipa\` | iPhone and iPad (iOS 16+), with the Apple Watch app |"
+  echo "| \`Kestrel-Mac.zip\` | Mac with Apple silicon (macOS 13+): unzip, move Kestrel to Applications. The first time, macOS asks: allow it in System Settings, Privacy & Security, Open Anyway |"
   echo "| \`Kestrel-TV.ipa\` | Apple TV |"
   echo "| \`Kestrel.apk\` | Android 8.0+ |"
   echo "| \`Kestrel-Windows.msi\` | Windows 10 and 11 (64-bit): run it to install |"
@@ -100,14 +108,14 @@ git push -q origin "$GITHUB_SHA:refs/heads/testing"
 git tag -f "$TAG" "$GITHUB_SHA" >/dev/null
 git push -q -f origin "refs/tags/$TAG"
 # (The update feed last: it never offers a build that isn't there yet.)
-for file in dist/Kestrel.ipa dist/Kestrel-TV.ipa dist/source.json; do
+for file in dist/Kestrel.ipa dist/Kestrel-TV.ipa dist/Kestrel-Mac.zip dist/source.json; do
   gh release upload "$TAG" "$file" --repo "$REPO" --clobber || gh release upload "$TAG" "$file" --repo "$REPO" --clobber ||
     fail "$file didn't upload, and the old one may be gone. Run this again."
 done
 gh release edit "$TAG" --repo "$REPO" --prerelease --notes-file dist/logs/body.md >/dev/null
 
 # What GitHub has is what was built here.
-for file in Kestrel.ipa Kestrel-TV.ipa source.json; do
+for file in Kestrel.ipa Kestrel-TV.ipa Kestrel-Mac.zip source.json; do
   here="sha256:$(shasum -a 256 "dist/$file" | cut -d' ' -f1)"
   there="$(gh release view "$TAG" --repo "$REPO" --json assets -q ".assets[] | select(.name == \"$file\") | .digest")"
   [ "$here" = "$there" ] || fail "$file on GitHub isn't the one built here. Run this again."

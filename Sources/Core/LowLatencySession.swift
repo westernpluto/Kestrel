@@ -970,13 +970,13 @@ enum LowLatencyPlaylist {
     }
     guard line.hasPrefix("#EXT-X-DATERANGE") else { return false }
     let lower = line.lowercased()
-    if lower.contains("stitched") || lower.contains("twitch-maf-ad") || lower.contains("x-tv-twitch-ad")
-      || lower.contains("twitch-ad") || lower.contains("scte35")
+    if lower.holds("stitched") || lower.holds("twitch-maf-ad") || lower.holds("x-tv-twitch-ad")
+      || lower.holds("twitch-ad") || lower.holds("scte35")
     {
       return true
     }
     // IVS-style source switches to an ad ("live" is the broadcast itself).
-    return lower.contains("live-video-net-stream-source") && !lower.contains("stream-source=\"live\"")
+    return lower.holds("live-video-net-stream-source") && !lower.holds("stream-source=\"live\"")
   }
 
   /// Twitch's master playlist says what its clock read when it was made (`SERVER-TIME`) and how
@@ -995,7 +995,7 @@ enum LowLatencyPlaylist {
   }
 
   static func advancingClock(_ master: String, by seconds: TimeInterval) -> String {
-    guard seconds > 0.01, master.contains("#EXT-X-TWITCH-INFO") else { return master }
+    guard seconds > 0.01, master.holds("#EXT-X-TWITCH-INFO") else { return master }
     var lines = master.components(separatedBy: "\n")
     for index in lines.indices where lines[index].hasPrefix("#EXT-X-TWITCH-INFO") {
       lines[index] = advance("SERVER-TIME", in: lines[index], by: seconds)

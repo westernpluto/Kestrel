@@ -267,6 +267,21 @@ final class PlayerModel: ObservableObject {
     return channel.flatMap { TwitchLink.channel($0.login) }
   }
 
+  /// The arrow keys on a Mac: this stream's own volume (said over the picture: see `volumeShown`).
+  @Published private(set) var volumeShown: Int?
+  private var volumeShownTask: Task<Void, Never>?
+
+  func changeVolume(by step: Float) {
+    if userMuted, step > 0 { toggleMute() }
+    setVolume(((volume + step) * 10).rounded() / 10)
+    volumeShown = Int((volume * 100).rounded())
+    volumeShownTask?.cancel()
+    volumeShownTask = Task { [weak self] in
+      try? await Task.sleep(nanoseconds: 1_200_000_000)
+      if !Task.isCancelled { self?.volumeShown = nil }
+    }
+  }
+
   /// The mute button: this stream alone, with other apps' sound free to play meanwhile.
   func toggleMute() {
     setMuted(!userMuted)
@@ -327,6 +342,7 @@ final class PlayerModel: ObservableObject {
 
   nonisolated init(target: PlaybackTarget) {
     self.target = target
+    if ScreenTour.muted { _userMuted = Published(initialValue: true) }
     if case .live(let channel) = target {
       // Kestrel's own player (the default) or the Apple player, chosen in Settings; the Apple one also as a
       // fallback.

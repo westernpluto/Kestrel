@@ -62,16 +62,16 @@ struct RootView: View {
       // The system tab bar: the floating Liquid Glass bar (slide a finger along it to switch
       // sections). On iPhone Duo the system moves it to the side when that leaves more room.
       TabView(selection: $navigation.tab) {
-        NavigationStack(path: $navigation.followingPath) { FollowingView().appDestinations().miniPlayerRoom() }
+        NavigationStack(path: $navigation.followingPath) { FollowingView().appDestinations().miniPlayerRoom().sectionsHidden(covered) }
           .tabItem { Label("Following", systemImage: "heart") }
           .tag(AppTab.following)
-        NavigationStack(path: $navigation.browsePath) { BrowseView().appDestinations().miniPlayerRoom() }
+        NavigationStack(path: $navigation.browsePath) { BrowseView().appDestinations().miniPlayerRoom().sectionsHidden(covered) }
           .tabItem { Label("Browse", systemImage: "square.grid.2x2") }
           .tag(AppTab.browse)
-        NavigationStack(path: $navigation.searchPath) { SearchView().appDestinations().miniPlayerRoom() }
+        NavigationStack(path: $navigation.searchPath) { SearchView().appDestinations().miniPlayerRoom().sectionsHidden(covered) }
           .tabItem { Label("Search", systemImage: "magnifyingglass") }
           .tag(AppTab.search)
-        NavigationStack { SettingsView().miniPlayerRoom() }
+        NavigationStack { SettingsView().miniPlayerRoom().sectionsHidden(covered) }
           .tabItem { Label("Settings", systemImage: "gearshape") }
           .tag(AppTab.settings)
       }
@@ -387,6 +387,7 @@ extension View {
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
   func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+    Mac.start()
     NetworkWatch.shared.start()
     AudioRouteWatch.start()
     // The keyboard's height, followed from launch (screens made later still know it).

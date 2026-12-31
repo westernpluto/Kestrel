@@ -13,6 +13,7 @@ final class PictureInPictureReturn {
     var observation: NSKeyValueObservation?
     /// Opened as the app was left, not with the button.
     var openedByLeaving = false
+    var onReturn: () -> Void = {}
     init(_ pip: AVPictureInPictureController) { self.pip = pip }
   }
 
@@ -22,6 +23,11 @@ final class PictureInPictureReturn {
     NotificationCenter.default.addObserver(
       forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
     ) { _ in
+      MainActor.assumeIsolated {
+        for entry in PictureInPictureReturn.shared.watched where entry.openedByLeaving && entry.pip?.isPictureInPictureActive == true {
+          entry.onReturn()
+        }
+      }
       Task { @MainActor in
         // (Where iOS puts the picture back by itself, it's done by now and there's nothing to do.)
         try? await Task.sleep(nanoseconds: 500_000_000)
@@ -30,9 +36,12 @@ final class PictureInPictureReturn {
     }
   }
 
-  func watch(_ pip: AVPictureInPictureController) {
+  /// - Parameter onReturn: the app is back with the window it opened by being left still up (it's about
+  ///   to be put away).
+  func watch(_ pip: AVPictureInPictureController, onReturn: @escaping () -> Void = {}) {
     watched.removeAll { $0.pip == nil }
     let entry = Watched(pip)
+    entry.onReturn = onReturn
     entry.observation = pip.observe(\.isPictureInPictureActive, options: [.new]) { [weak entry] pip, _ in
       let active = pip.isPictureInPictureActive
       Task { @MainActor in entry?.openedByLeaving = active && UIApplication.shared.applicationState != .active }
