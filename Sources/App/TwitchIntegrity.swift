@@ -241,8 +241,7 @@ final class TwitchIntegrity: NSObject {
   }
 
   private func keyWindow() -> UIWindow? {
-    let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-    return windows.first { $0.isKeyWindow } ?? windows.first
+    AppWindow.current
   }
 }
 

@@ -10,6 +10,34 @@
 
 import SwiftUI
 
+#if DEBUG
+  /// (For trying signing in without an account: a made-up Twitch that approves the code so many seconds
+  /// after it was asked for: `-KestrelSampleSignIn 8`.)
+  final class SampleSignIn: HTTPClient, @unchecked Sendable {
+    static let shared = UserDefaults.standard.double(forKey: "KestrelSampleSignIn") > 0 ? SampleSignIn() : nil
+    private let after = UserDefaults.standard.double(forKey: "KestrelSampleSignIn")
+    private let began = Date()
+
+    func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+      try await Task.sleep(nanoseconds: 150_000_000)
+      let path = request.url?.path ?? ""
+      var status = 200
+      let answer: String
+      if path.hasSuffix("device") {
+        answer = #"{"device_code":"sample","expires_in":1800,"interval":5,"user_code":"SAMPLECD","verification_uri":"https://example.com/"}"#
+      } else if path.hasSuffix("validate") {
+        answer = #"{"client_id":"\#(TwitchDeviceLogin.clientID)","login":"sample_viewer","user_id":"1","expires_in":14000}"#
+      } else if Date().timeIntervalSince(began) < after {
+        status = 400
+        answer = #"{"status":400,"message":"authorization_pending"}"#
+      } else {
+        answer = #"{"access_token":"sample","refresh_token":"sample","expires_in":14000}"#
+      }
+      return (Data(answer.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+    }
+  }
+#endif
+
 /// A made-up account, to see what only shows signed in (the message box, points, polls, follows)
 /// without anyone's own: `-KestrelSampleAccount YES`, with `-KestrelSamplePoll YES` or
 /// `-KestrelSamplePrediction YES` for those. Debug builds only. Requests to Twitch stay a guest's

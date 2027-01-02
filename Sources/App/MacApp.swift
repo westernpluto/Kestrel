@@ -57,10 +57,16 @@ enum Mac {
       center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { _ in ActivityLog.shared.add("Mac: \(words)") }
     }
     center.addObserver(forName: UIScene.willConnectNotification, object: nil, queue: .main) { note in
-      MainActor.assumeIsolated { (note.object as? UIWindowScene).map(setUp) }
-    }
-    center.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { _ in
       MainActor.assumeIsolated {
+        guard let scene = note.object as? UIWindowScene, AppWindow.isMain(scene) else { return }
+        setUp(scene)
+      }
+    }
+    center.addObserver(forName: UIScene.didDisconnectNotification, object: nil, queue: .main) { note in
+      MainActor.assumeIsolated {
+        // (The window itself: on a Mac every sheet is a scene too, and closing one, signing in say, quit
+        // Kestrel.)
+        guard let scene = note.object as? UIWindowScene, AppWindow.isMain(scene) else { return }
         AppModel.shared.playing = nil
         AppModel.shared.closeMultiview()
         guard RecordingStore.shared.active.isEmpty else { return }

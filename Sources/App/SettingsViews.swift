@@ -234,11 +234,8 @@ struct SettingsView: View {
   }
 
   private var turboText: String {
-    switch account.hasTurbo {
-    case true?: return "Turbo: Twitch sends you no ads"
-    case false?: return "Signed in"
-    case nil: return "Checking…"
-    }
+    // (Not known yet, or Twitch didn't say: signed in all the same. "Checking…" stayed there for good.)
+    account.hasTurbo == true ? "Turbo: Twitch sends you no ads" : "Signed in"
   }
 }
 

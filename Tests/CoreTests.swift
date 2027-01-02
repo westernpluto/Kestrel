@@ -2965,6 +2965,25 @@ func testCodeSignIn() {
       check(false, "a turned-down sign-in says so")
     } catch { check(error.localizedDescription.contains("access_denied"), "turned down: \(error.localizedDescription)") }
 
+    // Back from the browser: asked at once, not at the next turn (this code's are 30 s apart).
+    let slow = code.replacingOccurrences(of: #""interval":1"#, with: #""interval":30"#)
+    let early = Date()
+    let hurried = try? await TwitchDeviceLogin.signIn(
+      http: ScriptedClient(["/oauth2/device": [(200, slow)], "/oauth2/validate": [who], "/oauth2/token": [granted]]), hurry: { true }) { _ in }
+    check(hurried?.token == "new" && Date().timeIntervalSince(early) < 10, "a hurry doesn't wait its turn (\(Date().timeIntervalSince(early)) s)")
+    // Its window closed before Kestrel had heard: an approval given by then counts, and only that.
+    let parsed = TwitchDeviceLogin.parseCode(Data(code.utf8), status: 200, scopes: "x")!
+    let late = await TwitchDeviceLogin.approved(parsed, http: ScriptedClient(["/oauth2/validate": [who], "/oauth2/token": [granted]]))
+    check(late?.token == "new" && late?.login == "viewer" && late?.refreshToken == "r2", "approved after all: \(String(describing: late))")
+    let never = await TwitchDeviceLogin.approved(parsed, http: ScriptedClient(["/oauth2/token": [(400, #"{"message":"authorization_pending"}"#)]]))
+    check(never == nil, "not approved, not signed in")
+    let waiting = Task { try await TwitchDeviceLogin.signIn(http: ScriptedClient(["/oauth2/device": [(200, slow)], "/oauth2/token": [granted]])) { _ in } }
+    try? await Task.sleep(nanoseconds: 300_000_000)
+    waiting.cancel()
+    let stopped = Date()
+    let nothing = try? await waiting.value
+    check(nothing == .some(nil) && Date().timeIntervalSince(stopped) < 5, "cancelled, it stops at once")
+
     let good = await TwitchDeviceLogin.checked(saved, http: ScriptedClient(["/oauth2/validate": [who]]))
     check(good == .renewed(saved), "still good: \(good)")
     let refused = (401, #"{"message":"invalid access token"}"#)

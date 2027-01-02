@@ -69,7 +69,11 @@ enum TwitchDeviceLogin {
 
   /// Signs in with a code: hands each code to `show` (a new one when the last ran out) and waits
   /// until it's approved. nil when cancelled; throws when Twitch turns the sign-in down.
-  static func signIn(http: HTTPClient, show: @escaping @Sendable (Step) async -> Void) async throws -> TwitchAuth.Session? {
+  /// - Parameter hurry: asked while waiting; true asks Twitch right away (back from the browser, where it
+  ///   was probably just approved).
+  static func signIn(
+    http: HTTPClient, hurry: @escaping @Sendable () async -> Bool = { false }, show: @escaping @Sendable (Step) async -> Void
+  ) async throws -> TwitchAuth.Session? {
     while !Task.isCancelled {
       let code: Code
       do {
@@ -83,31 +87,54 @@ enum TwitchDeviceLogin {
       await show(.enter(code))
       var interval = code.interval
       waiting: while !Task.isCancelled {
-        try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+        let hurried = await wait(interval, unless: hurry)
         if Task.isCancelled { return nil }
-        switch await poll(code, http: http) {
+        // (Cancelled from here on, it's still seen through: Twitch hands over a sign-in once.)
+        switch await Task(operation: { await poll(code, http: http) }).value {
         case .pending: if Date() > code.expiresAt { break waiting }
-        case .slowDown: interval += 5
+        case .slowDown: if !hurried { interval += 5 }
         case .expired: break waiting
         case .refused(let reason): throw Failure(errorDescription: "Twitch said: \(reason)")
-        case .done(let grant):
-          // (Approved: a dropped connection right now isn't a reason to have to do it all again.)
-          var who: (login: String, userID: String)?
-          for attempt in 1...4 where who == nil {
-            do {
-              who = try await TwitchAuth.validate(token: grant.accessToken, http: http, clientID: clientID)
-            } catch where !(error is TwitchAuth.ValidationError) && attempt < 4 {
-              try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_000_000_000)
-            }
-          }
-          guard let who else { return nil }
-          return TwitchAuth.Session(
-            token: grant.accessToken, login: who.login, userID: who.userID, deviceID: nil, clientID: clientID,
-            refreshToken: grant.refreshToken, expiresAt: grant.expiry())
+        case .done(let grant): return try await Task(operation: { try await session(for: grant, http: http) }).value
         }
       }
     }
     return nil
+  }
+
+  /// Whether a code was approved after all, asked once: its window was closed before Kestrel had heard.
+  static func approved(_ code: Code, http: HTTPClient) async -> TwitchAuth.Session? {
+    guard case .done(let grant) = await poll(code, http: http) else { return nil }
+    return try? await session(for: grant, http: http)
+  }
+
+  /// Waits that long, or until there's a hurry (true).
+  private static func wait(_ seconds: TimeInterval, unless hurry: () async -> Bool) async -> Bool {
+    let due = Date().addingTimeInterval(seconds)
+    while !Task.isCancelled {
+      let left = due.timeIntervalSinceNow
+      if left <= 0 { return false }
+      try? await Task.sleep(nanoseconds: UInt64(min(left, 0.3) * 1_000_000_000))
+      if await hurry() { return true }
+    }
+    return false
+  }
+
+  /// Who the sign-in Twitch granted is for.
+  private static func session(for grant: Grant, http: HTTPClient) async throws -> TwitchAuth.Session {
+    var tries = 1
+    while true {
+      do {
+        let who = try await TwitchAuth.validate(token: grant.accessToken, http: http, clientID: clientID)
+        return TwitchAuth.Session(
+          token: grant.accessToken, login: who.login, userID: who.userID, deviceID: nil, clientID: clientID,
+          refreshToken: grant.refreshToken, expiresAt: grant.expiry())
+      } catch where !(error is TwitchAuth.ValidationError) && tries < 4 {
+        // (Approved: a dropped connection right now isn't a reason to have to do it all again.)
+        try? await Task.sleep(nanoseconds: UInt64(tries) * 1_000_000_000)
+        tries += 1
+      }
+    }
   }
 
   enum Renewal: Equatable, Sendable {

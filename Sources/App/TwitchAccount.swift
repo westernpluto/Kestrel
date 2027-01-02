@@ -266,11 +266,9 @@ struct TwitchLoginView: View {
 private struct TwitchCodeView: View {
   var done: () -> Void
   @Environment(\.openURL) private var openURL
-  @State private var code: TwitchDeviceLogin.Code?
-  @State private var trouble: String?
-  @State private var turnedDown = false
-  @State private var opened = false
+  @StateObject private var progress = CodeProgress()
   @State private var attempt = 0
+  private var code: TwitchDeviceLogin.Code? { progress.code }
 
   var body: some View {
     VStack(spacing: 24) {
@@ -291,26 +289,29 @@ private struct TwitchCodeView: View {
       .frame(maxWidth: .infinity, minHeight: 72)
       .background(Color.chip, in: RoundedRectangle(cornerRadius: 12))
       VStack(spacing: 12) {
-        if turnedDown {
+        if progress.turnedDown {
           Button { attempt += 1 } label: { Text("Get a new code").frame(maxWidth: .infinity) }
             .buttonStyle(.borderedProminent)
         } else {
           Button {
             guard let code, let url = URL(string: code.verificationURI) else { return }
             // (Signed out of Twitch in the browser, its page asks for the code instead of taking it from the link.)
+            progress.opened = true
+            #if DEBUG
+              if SampleSignIn.shared != nil { return }
+            #endif
             UIPasteboard.general.string = code.userCode
             openURL(url)
-            opened = true
           } label: {
-            Text(opened ? "Open Twitch again" : "Open Twitch").fontWeight(.semibold).frame(maxWidth: .infinity)
+            Text(progress.opened ? "Open Twitch again" : "Open Twitch").fontWeight(.semibold).frame(maxWidth: .infinity)
           }
           .buttonStyle(.borderedProminent).disabled(code == nil)
         }
         // (The place is kept, so nothing moves when it's opened.)
         HStack(spacing: 8) {
-          if let trouble {
+          if let trouble = progress.trouble {
             Text(trouble).foregroundColor(.orange)
-          } else if opened {
+          } else if progress.opened {
             ProgressView().controlSize(.small)
             Text("The code's copied, ready to paste. Waiting for Twitch…").foregroundColor(.secondary)
           } else {
@@ -325,25 +326,66 @@ private struct TwitchCodeView: View {
     .padding(24)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .task(id: attempt) { await run() }
+    // Back from the browser: probably approved there, so Twitch is asked now rather than at its next turn.
+    // (A Mac app in front again: AppKit says so.)
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in progress.cameBack() }
+    .onReceive(NotificationCenter.default.publisher(for: Notification.Name("NSApplicationDidBecomeActiveNotification"))) { _ in progress.cameBack() }
   }
 
   private func run() async {
-    (code, trouble, turnedDown, opened) = (nil, nil, false, false)
+    let progress = progress, http = Self.http
+    progress.show(nil)
     do {
-      let session = try await TwitchDeviceLogin.signIn(http: URLSessionHTTPClient(timeout: 15)) { step in
-        await MainActor.run {
-          switch step {
-          case .enter(let fresh): (code, trouble, opened) = (fresh, nil, false)
-          case .trouble(let message): trouble = message
-          }
+      let session = try await TwitchDeviceLogin.signIn(http: http, hurry: { await progress.isBack() }) { step in
+        switch step {
+        case .enter(let fresh): await progress.show(fresh)
+        case .trouble(let message): await progress.say(message)
         }
       }
-      guard let session else { return }
-      await TwitchAccount.shared.signIn(session)
-      done()
+      if let session {
+        await TwitchAccount.shared.signIn(session)
+        done()
+      } else if progress.opened, let code = progress.code {
+        // Closed after Twitch was opened: if it was approved there, that counts.
+        Task {
+          guard let session = await TwitchDeviceLogin.approved(code, http: http), TwitchAccount.shared.session == nil else { return }
+          await TwitchAccount.shared.signIn(session)
+        }
+      }
     } catch {
-      (code, trouble, turnedDown) = (nil, error.plain, true)
+      progress.turnDown(error.plain)
     }
+  }
+
+  private static var http: HTTPClient {
+    #if DEBUG
+      if let sample = SampleSignIn.shared { return sample }
+    #endif
+    return URLSessionHTTPClient(timeout: 15)
+  }
+}
+
+/// Where signing in with a code has got to.
+@MainActor
+private final class CodeProgress: ObservableObject {
+  @Published private(set) var code: TwitchDeviceLogin.Code?
+  @Published private(set) var trouble: String?
+  @Published private(set) var turnedDown = false
+  /// Twitch's page was opened for this code.
+  @Published var opened = false
+  private var back = false
+
+  /// A code to enter (nil: one's on its way).
+  func show(_ code: TwitchDeviceLogin.Code?) { (self.code, trouble, turnedDown, opened, back) = (code, nil, false, false, false) }
+  func say(_ trouble: String) { self.trouble = trouble }
+  func turnDown(_ reason: String) { (code, trouble, turnedDown) = (nil, reason, true) }
+
+  func cameBack() { if opened { back = true } }
+
+  /// Just back from the browser (said once).
+  func isBack() -> Bool {
+    defer { back = false }
+    return back
   }
 }
 

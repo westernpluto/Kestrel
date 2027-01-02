@@ -253,8 +253,11 @@ enum OrientationLock {
 /// The app's window: its size is what layouts go by. (Not "the screen": iPhone Duo has two, and
 /// the window doesn't always fill one.)
 enum AppWindow {
+  /// A window of Kestrel's own. On a Mac a sheet, a popover and the menu bar each come as a scene as well.
+  static func isMain(_ scene: UIScene) -> Bool { !Mac.running || scene.session.role == .windowApplication }
+
   static var current: UIWindow? {
-    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.filter(isMain)
     let active = scenes.first { $0.activationState == .foregroundActive } ?? scenes.first
     return active?.windows.first { $0.isKeyWindow } ?? active?.windows.first
   }
